@@ -21,7 +21,7 @@ import drawbot as db  # noqa: E402
 
 SRC = os.path.join(ROOT, "presets")
 OUT = os.path.join(ROOT, "web", "public", "presets")
-MODES = ("photo", "detail", "outline", "color")
+MODES = ("photo", "photo_nobg", "detail", "outline", "color")
 
 
 def main():

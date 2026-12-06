@@ -1020,7 +1020,7 @@ def result_json(img, obj, mode="detail", cfg=None):
         "timeline": timeline(gcode, cfg),
         "travel_mm_s": cfg["speed"]["travel"] / 60.0,
         "detected": detected_preview(img, obj["mask"]),
-        **({"pen_mm": float(cfg["pen"].get("width_mm", 0.3) or 0.3)} if mode == "photo" else {}),
+        **({"pen_mm": float(cfg["pen"].get("width_mm", 0.3) or 0.3)} if mode in ("photo", "photo_nobg") else {}),
     }
 
 
@@ -1189,10 +1189,12 @@ TONE_SKIP_MAX = 6             # 밝은 곳: 최대 몇 줄에 한 줄까지 건�
 TONE_SAMPLE_MM = 0.1          # 줄을 따라 어둠을 재는 간격
 
 
-def tone_darkness(img):
-    """사진 → 어둠(0 흰색 … 1 검정). 가장 밝은 1% 와 가장 어두운 1% 를 양 끝으로 늘려 대비를 맞춘다"""
+def tone_darkness(img, mask=None):
+    """사진 → 어둠(0 흰색 … 1 검정). 가장 밝은 1% 와 가장 어두운 1% 를 양 끝으로 늘려 대비를 맞춘다.
+    mask 를 주면 대상 픽셀만으로 1%·99% 를 잰다"""
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
-    lo, hi = np.percentile(g, [1, 99])
+    sel = g[mask > 0] if mask is not None and (mask > 0).any() else g
+    lo, hi = np.percentile(sel, [1, 99])
     if hi - lo < 32:                              # 거의 한 색(빈 종이 등): 늘리면 잡티가 검정이 되니 그대로 쓴다
         lo, hi = 0.0, 255.0
     d = 1.0 - np.clip((g.astype(np.float64) - lo) / max(float(hi - lo), 1.0), 0.0, 1.0)
@@ -1201,9 +1203,17 @@ def tone_darkness(img):
     return np.where(d < 0.5, d, np.minimum(1.0, 0.5 + (d - 0.5) * (0.5 / 0.35)))
 
 
-def tone_paths(img, cfg=None):
-    """사진 전체를 종이 여백 안에 꽉 차게 (비율 유지) 명암 지그재그로. 반환: mm 선 목록 (기계 좌표, y 위로)"""
+def tone_paths(img, cfg=None, mask=None):
+    """사진 전체를 종이 여백 안에 꽉 차게 (비율 유지) 명암 지그재그로. 반환: mm 선 목록 (기계 좌표, y 위로)
+    mask 를 주면 배경을 지운다: 대상 상자만 잘라 종이에 크게 놓고, 대상 밖은 흰색(펜 듦)으로.
+    대상 안의 대비도 대상 픽셀만으로 맞춘다 (얼굴 실측에서 배경을 지웠을 때 원본과 톤이 가장 닮았다)"""
     cfg = cfg or CFG
+    if mask is not None and (mask > 0).any():
+        ys, xs = np.nonzero(mask)
+        pad = int(0.02 * max(img.shape[:2]))
+        y0, y1 = max(ys.min() - pad, 0), min(ys.max() + pad + 1, img.shape[0])
+        x0, x1 = max(xs.min() - pad, 0), min(xs.max() + pad + 1, img.shape[1])
+        img, mask = img[y0:y1, x0:x1], mask[y0:y1, x0:x1]
     pen = float(cfg["pen"].get("width_mm", 0.3) or 0.3)
     spacing = pen * TONE_SPACING_X
     # 꺾는 간격 상한을 줄 간격으로 묶어 무늬를 고르게 한다 (2mm 까지 벌리면 중간 밝기가 들쭉날쭉한 선이 됐다)
@@ -1211,7 +1221,10 @@ def tone_paths(img, cfg=None):
     a_max, s_min, s_max = spacing * 0.5, pen, spacing
     base = pen / spacing                          # 곧은 줄 하나가 덮는 비율
     pw, ph, margin = cfg["paper"]["width"], cfg["paper"]["height"], cfg["paper"]["margin"]
-    dark = tone_darkness(img)
+    dark = tone_darkness(img, mask)
+    if mask is not None:                          # 대상 밖은 흰색, 경계는 살짝 부드럽게
+        soft = cv2.GaussianBlur((mask > 0).astype(np.float64), (0, 0), max(1.0, 0.004 * max(mask.shape)))
+        dark = dark * soft
     h, w = dark.shape
     area_w, area_h = pw - 2 * margin, ph - 2 * margin
     s = min(area_w / w, area_h / h)               # mm per px
@@ -1300,8 +1313,8 @@ def build(img, obj, mode="detail", cfg=None):
     mode "photo" 는 대상을 떼지 않고 사진 전체를 명암으로 그린다 (사진 그대로)"""
     cfg = cfg or CFG
     mode = resolve_mode(mode, obj)
-    if mode == "photo":
-        paths = tone_paths(img, cfg)
+    if mode in ("photo", "photo_nobg"):
+        paths = tone_paths(img, cfg, obj["mask"] if mode == "photo_nobg" else None)
         if not paths:
             raise RuntimeError("그릴 선이 없음 (사진이 거의 흰색)")
         gcode = make_gcode(paths, cfg)

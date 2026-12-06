@@ -23,7 +23,7 @@ for p in (os.path.dirname(HERE), os.path.dirname(os.path.dirname(HERE))):
 import drawbot as db  # noqa: E402
 
 MAX_BODY = 4_400_000          # Vercel 요청 본문 한도 4.5MB 보다 조금 작게
-MODES = ("auto", "photo", "detail", "outline", "color")
+MODES = ("auto", "photo", "photo_nobg", "detail", "outline", "color")
 
 
 def process_bytes(data, mode="auto"):

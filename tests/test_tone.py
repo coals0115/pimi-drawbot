@@ -61,3 +61,22 @@ def test_build_photo_mode_and_pen_width():
     thick = db.tone_paths(img, cfg(0.5))
     # 가는 펜은 줄을 더 촘촘히 긋는다
     assert db.path_length(thin) > db.path_length(thick)
+
+
+def test_photo_nobg_skips_background():
+    """배경 빼고: 대상 밖(회색 배경)은 그리지 않고, 대상 상자를 종이에 크게 놓는다"""
+    img = np.full((400, 400, 3), 128, np.uint8)            # 회색 배경
+    img[:100, :100] = 255                                   # 흰 귀퉁이(6%): 배경 회색이 「가장 밝은 1%」가 아니게
+    cv2.circle(img, (200, 200), 80, (40, 40, 40), -1)       # 어두운 대상
+    mask = np.zeros((400, 400), np.uint8)
+    cv2.circle(mask, (200, 200), 80, 255, -1)
+    c = cfg()
+    full = db.tone_paths(img, c)
+    nobg = db.tone_paths(img, c, mask)
+    pts = np.vstack(nobg)
+    cx, cy = pts[:, 0].mean(), pts[:, 1].mean()
+    r = np.linalg.norm(pts - [cx, cy], axis=1)
+    assert r.max() < 95                                     # 원(지름 약 180mm 로 커짐) 밖에 선 없음
+    assert np.ptp(pts[:, 0]) > 150                          # 대상 상자를 잘라 종이에 크게 놓는다
+    far = np.vstack(full)
+    assert (np.linalg.norm(far - [105, 148.5], axis=1) > 60).any()   # 배경 포함이면 원 밖(배경)에도 선이 있다
