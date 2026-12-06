@@ -374,7 +374,7 @@ def extract_paths(img, mask, detail=False, ink=None, mode=None, kind=None):
         if lineart.available():
             try:
                 print("실사 사진 → 선화 모델로 선 뽑기")
-                return trace_lines(prune(thin(lineart.ink(img, mask)), 4), min_px=10)
+                return trace_lines(prune(thin(lineart.ink(img, mask)), 4), min_px=10, piece_min=10)
             except Exception as e:              # 모델을 못 받는 등: 예전 방식으로
                 print(f"선화 모델 실패 → 색 경계로: {e}")
 
@@ -595,7 +595,7 @@ def prune(skel, n=6):
     return sk * 255
 
 
-def trace_lines(skel, min_px=12):
+def trace_lines(skel, min_px=12, piece_min=None):
     """1픽셀 선 그림 → 끊기지 않는 선(점 목록)들. 갈림길에서 나눔.
 
     짧은 것을 버리는 기준은 「선 조각」이 아니라 「따로 떨어진 덩어리」다. 갈림길이 많은 곳(발, 몸이 맞닿는 곳)은
@@ -651,7 +651,9 @@ def trace_lines(skel, min_px=12):
             lines.append(walk(s))
     while left:
         lines.append(walk(next(iter(left))))
-    return [(np.array([[x, y] for y, x in ln]), False) for ln in lines if len(ln) >= 2]
+    # piece_min: 실사 사진처럼 짧은 조각이 대부분 잡선일 때만, 조각 길이로도 거른다
+    keep = piece_min if piece_min else 2
+    return [(np.array([[x, y] for y, x in ln]), False) for ln in lines if len(ln) >= keep]
 
 
 # ======================= 5. mm 변환 + 순서 =======================
@@ -987,7 +989,11 @@ def build(img, obj, mode="detail", cfg=None):
     """대상 하나 → (mm 선 목록, G-code, 정보). 웹·명령줄이 같이 쓴다"""
     cfg = cfg or CFG
     raw = extract_paths(img, obj["mask"], ink=obj.get("ink"), mode=mode, kind=obj.get("kind"))
-    mm = drop_lonely_short(to_mm(raw, cfg), MIN_LEN_MM)
+    mm = to_mm(raw, cfg)
+    if obj.get("kind") == "photo":           # 실사: 짧은 선은 대부분 털·옷감 잡선이라 길이로 버린다
+        mm = [p for p in mm if path_length([p]) >= MIN_LEN_MM]
+    else:                                    # 그림: 갈림길 사이 짧은 진짜 선은 남기고 외딴 잡선만 버린다
+        mm = drop_lonely_short(mm, MIN_LEN_MM)
     if not mm:
         raise RuntimeError("그릴 선이 없음 (물체가 너무 작거나 마스크가 비었음)")
     before = order_paths(mm)

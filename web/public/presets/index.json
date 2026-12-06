@@ -6,8 +6,8 @@
   "credit": "직접 그림 (이 레포, MIT)",
   "thumb": "presets/bear.jpg",
   "seconds": {
-   "detail": 61,
-   "outline": 25,
+   "detail": 54,
+   "outline": 27,
    "color": 84
   }
  },
@@ -18,9 +18,9 @@
   "credit": "직접 그림 (이 레포, MIT)",
   "thumb": "presets/cat-line.jpg",
   "seconds": {
-   "detail": 55,
-   "outline": 29,
-   "color": 26
+   "detail": 54,
+   "outline": 28,
+   "color": 25
   }
  },
  {
@@ -31,8 +31,8 @@
   "thumb": "presets/emoji.jpg",
   "seconds": {
    "detail": 46,
-   "outline": 19,
-   "color": 44
+   "outline": 20,
+   "color": 42
   }
  },
  {
@@ -42,9 +42,9 @@
   "credit": "NASA (공개 도메인), scikit-image 샘플 astronaut",
   "thumb": "presets/astronaut.jpg",
   "seconds": {
-   "detail": 270,
+   "detail": 285,
    "outline": 22,
-   "color": 122
+   "color": 120
   }
  },
  {
@@ -54,9 +54,9 @@
   "credit": "Rachel Michetti (CC0), scikit-image 샘플 coffee",
   "thumb": "presets/coffee.jpg",
   "seconds": {
-   "detail": 168,
+   "detail": 166,
    "outline": 19,
-   "color": 77
+   "color": 73
   }
  },
  {
@@ -66,9 +66,9 @@
   "credit": "직접 그림 (이 레포, MIT)",
   "thumb": "presets/friends.jpg",
   "seconds": {
-   "detail": 76,
+   "detail": 70,
    "outline": 35,
-   "color": 65
+   "color": 60
   }
  }
 ]
