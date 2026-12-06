@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Drawbot 체험판</title>
+<meta name="description" content="사진이나 캐릭터 그림을 펜 플로터가 그리는 모습을 브라우저에서 체험합니다">
+<style>
+  :root { --ink:#1d1d1f; --mute:#6e6e73; --line:#e2e2e6; --accent:#2f6fde; --bg:#f4f4f6; --card:#fff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:1200px; margin:0 auto; padding:20px 16px 40px; display:grid; grid-template-columns:minmax(300px,400px) 1fr; gap:16px; align-items:start; }
+  @media (max-width:860px) { main { grid-template-columns:1fr; } }
+  header { grid-column:1/-1; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  .sub { color:var(--mute); font-size:14px; margin:0; line-height:1.5; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  h2 { font-size:14px; margin:0 0 10px; color:var(--mute); font-weight:600; }
+  .presets { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .preset { border:1px solid var(--line); border-radius:10px; background:#fff; padding:6px; cursor:pointer; text-align:left; font:inherit; color:inherit; }
+  .preset img { width:100%; aspect-ratio:1; object-fit:contain; background:#fafafa; border-radius:6px; display:block; }
+  .preset b { display:block; font-size:13px; margin-top:4px; }
+  .preset small { color:var(--mute); font-size:12px; }
+  .preset.sel { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent) inset; }
+  .preset:disabled { opacity:.5; cursor:default; }
+  .drop { display:block; border:2px dashed #c7c7cf; border-radius:10px; padding:18px 12px; text-align:center; cursor:pointer; color:var(--mute); margin-top:12px; }
+  .drop.over { border-color:var(--accent); background:#eef3fd; color:var(--accent); }
+  .drop b { color:var(--ink); }
+  #det { width:100%; border-radius:8px; border:1px solid var(--line); margin-top:12px; background:#fafafa; }
+  .mode { display:flex; flex-direction:column; gap:6px; font-size:14px; }
+  .mode input { margin-right:6px; }
+  #status { display:flex; align-items:center; gap:10px; font-size:17px; font-weight:600; min-height:26px; }
+  .dot { width:12px; height:12px; border-radius:50%; background:#bbb; flex:none; }
+  .dot.busy { background:#f0a020; animation:p 1s infinite; } .dot.ok { background:#2aa44f; } .dot.err { background:#d33; } .dot.pause { background:#8a8f98; }
+  @keyframes p { 50% { opacity:.35 } }
+  .bar { height:10px; background:#eceef2; border-radius:5px; overflow:hidden; margin:12px 0 6px; }
+  .bar i { display:block; height:100%; width:0; background:var(--accent); }
+  .nums { display:flex; gap:18px; flex-wrap:wrap; font-size:14px; color:var(--mute); font-variant-numeric:tabular-nums; min-height:20px; }
+  .nums b { color:var(--ink); font-size:16px; }
+  .controls { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; align-items:center; }
+  .btn { font-size:16px; padding:11px 18px; border-radius:10px; border:1px solid var(--line); background:#fff; color:var(--ink); cursor:pointer; font-family:inherit; }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  .btn.danger { color:#c62828; border-color:#f1c4c4; }
+  .btn:disabled { opacity:.4; cursor:default; }
+  select { font-size:15px; padding:9px; border-radius:10px; border:1px solid var(--line); background:#fff; font-family:inherit; }
+  .paper-wrap { display:flex; justify-content:center; margin-top:14px; }
+  canvas { background:#fff; border:1px solid var(--line); border-radius:6px; box-shadow:0 2px 10px rgba(0,0,0,.06); max-width:100%; }
+  .note { font-size:12px; color:var(--mute); line-height:1.6; }
+  .note a { color:inherit; }
+  .hide { display:none !important; }
+</style></head>
+<body><main>
+  <header>
+    <h1>Drawbot 체험판</h1>
+    <p class="sub">그림을 고르거나 올리면, 펜 플로터(A4 그림 로봇)가 어떤 순서로 얼마나 걸려 그리는지 그대로 보여 줘요. 실제 기계 대신 화면 속 가짜 기계가 그립니다.</p>
+  </header>
+
+  <section>
+    <div class="card">
+      <h2>1. 그림 고르기</h2>
+      <div class="presets" id="presets"></div>
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="image/*" hidden>
+        <b>내 그림 올리기</b> 또는 끌어다 놓기<br><small>처리에 20-40초쯤 걸려요</small>
+      </label>
+      <img id="det" class="hide" alt="찾은 대상">
+    </div>
+    <div class="card">
+      <h2>2. 그리는 방식</h2>
+      <div class="mode">
+        <label><input type="radio" name="mode" value="detail" checked> 안쪽 선까지 (눈, 입, 무늬)</label>
+        <label><input type="radio" name="mode" value="outline"> 바깥 테두리만 (가장 빠름)</label>
+        <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
+      </div>
+    </div>
+    <p class="note">시간은 실제 기계(가속 500 mm/s², 그리기 3000 mm/min) 기준 계산값이에요.
+      <a href="https://github.com/coals0115/pimi-drawbot">코드</a> · 프리셋 그림 출처는 <a href="https://github.com/coals0115/pimi-drawbot/blob/main/presets/LICENSES.md">LICENSES</a></p>
+  </section>
+
+  <section class="card">
+    <div id="status"><span class="dot" id="dot"></span><span id="msg">그림을 골라 주세요</span></div>
+    <div class="bar"><i id="fill"></i></div>
+    <div class="nums" id="nums"></div>
+    <div class="controls">
+      <button class="btn primary" id="start" disabled>그리기 시작</button>
+      <button class="btn" id="pause" disabled title="바로 멈춥니다">멈춤</button>
+      <button class="btn" id="pauseStroke" disabled title="지금 선을 다 그리고 펜을 든 채 멈춥니다">이 선 끝나고 멈춤</button>
+      <button class="btn" id="resume" disabled>재개</button>
+      <button class="btn danger" id="cancel" disabled>취소</button>
+      <select id="speed" title="재생 속도">
+        <option value="1">실제 속도</option><option value="4" selected>4배</option>
+        <option value="10">10배</option><option value="30">30배</option>
+      </select>
+    </div>
+    <div class="paper-wrap"><canvas id="cv" width="420" height="594"></canvas></div>
+  </section>
+</main>
+<script type="module">
+import { Player } from "./player.js";
+
+const $ = id => document.getElementById(id);
+const KIND = { character: "테두리 있는 캐릭터", lineart: "선 그림", illustration: "그림", photo: "실사 사진" };
+let presets = [], current = null, result = null, player = null, busy = false, sel = null, gen = 0;
+
+function fmt(s) { s = Math.max(0, Math.round(s)); return s >= 60 ? `${Math.floor(s / 60)}분 ${String(s % 60).padStart(2, "0")}초` : `${s}초`; }
+function mode() { return document.querySelector("input[name=mode]:checked").value; }
+function setMsg(text, cls) { $("msg").textContent = text; $("dot").className = "dot " + (cls || ""); }
+
+// ---------- 프리셋 ----------
+async function loadPresets() {
+  presets = await (await fetch("presets/index.json")).json();
+  $("presets").innerHTML = "";
+  presets.forEach(p => {
+    const b = document.createElement("button");
+    b.className = "preset"; b.dataset.id = p.id;
+    b.innerHTML = `<img src="${p.thumb}" alt=""><b>${p.name}</b><small>${KIND[p.kind] || ""} · ${fmt(p.seconds[mode()])}</small>`;
+    b.onclick = () => choosePreset(p.id);
+    $("presets").appendChild(b);
+  });
+}
+function refreshPresetTimes() {
+  document.querySelectorAll(".preset").forEach(b => {
+    const p = presets.find(x => x.id === b.dataset.id);
+    b.querySelector("small").textContent = `${KIND[p.kind] || ""} · ${fmt(p.seconds[mode()])}`;
+    b.classList.toggle("sel", sel && sel.type === "preset" && sel.id === p.id);
+    b.disabled = busy;
+  });
+}
+async function choosePreset(id) {
+  sel = { type: "preset", id };
+  const my = ++gen;
+  setBusy(true); setMsg("불러오는 중...", "busy");
+  try {
+    const r = await (await fetch(`presets/${id}.${mode()}.json`)).json();
+    if (my === gen) show(r);
+  } catch (e) { setMsg("프리셋을 불러오지 못했어요", "err"); }
+  setBusy(false);
+}
+
+// ---------- 내 그림 올리기 ----------
+async function shrink(file) {
+  // 투명 배경은 흰 바탕에 얹고, 긴 변 1024px JPEG 로 줄인다 (서버 요청 한도 4.5MB 아래로)
+  const bmp = await createImageBitmap(file);
+  const s = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  return await new Promise(res => c.toBlob(res, "image/jpeg", 0.9));
+}
+async function upload(file) {
+  if (!file || busy) return;
+  sel = { type: "file", file };
+  const my = ++gen;
+  setBusy(true);
+  const t0 = performance.now();
+  const timer = setInterval(() => setMsg(`그림 처리 중... ${Math.round((performance.now() - t0) / 1000)}초 (보통 20-40초)`, "busy"), 500);
+  try {
+    let blob;
+    try { blob = await shrink(file); } catch (e) { throw new Error("사진 파일을 읽지 못했어요 (jpg, png 등)"); }
+    const ctrl = new AbortController();
+    const kill = setTimeout(() => ctrl.abort(), 310000);
+    const r = await fetch(`api/process?mode=${mode()}`, { method: "POST", body: blob, signal: ctrl.signal });
+    clearTimeout(kill);
+    let j = {};
+    try { j = await r.json(); } catch (e) {}
+    if (!r.ok) throw new Error(j.error || (r.status === 504 ? "처리 시간이 너무 오래 걸렸어요. 다시 해 보세요" : `서버 오류 (${r.status})`));
+    if (my === gen) show(j);
+  } catch (e) {
+    if (my === gen) setMsg(e.name === "AbortError" ? "처리 시간이 너무 오래 걸렸어요" : e.message, "err");
+  } finally {
+    clearInterval(timer);
+    setBusy(false);
+  }
+}
+$("file").onchange = e => upload(e.target.files[0]);
+const drop = $("drop");
+["dragenter", "dragover"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => upload(e.dataTransfer.files[0]));
+document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = () => {
+  refreshPresetTimes();
+  if (!sel || busy) return;
+  if (sel.type === "preset") choosePreset(sel.id); else upload(sel.file);
+});
+
+// ---------- 결과 보여 주기 ----------
+function show(r) {
+  result = r; player = null;
+  $("det").src = r.detected; $("det").classList.remove("hide");
+  setMsg(`준비됐어요. 실제 기계로 약 ${fmt(r.info.seconds)}`, "ok");
+  $("nums").innerHTML = `<span>선 <b>${r.info.lines}</b>개</span><span>길이 <b>${r.info.length_m}</b> m</span><span>${KIND[r.info.kind] || ""}</span>`;
+  $("fill").style.width = "0%";
+  sizeCanvas(); draw(); updateButtons();
+}
+function setBusy(b) { busy = b; refreshPresetTimes(); drop.style.opacity = b ? .5 : 1; drop.style.pointerEvents = b ? "none" : ""; updateButtons(); }
+
+// ---------- 재생 ----------
+$("start").onclick = () => { player = new Player(result, { speed: +$("speed").value }); player.start(performance.now()); updateButtons(); };
+$("pause").onclick = () => { player.pause(performance.now()); updateButtons(); };
+$("pauseStroke").onclick = () => { player.pauseAtStrokeEnd(performance.now()); updateButtons(); };
+$("resume").onclick = () => { player.resume(performance.now()); updateButtons(); };
+$("cancel").onclick = () => { player.cancel(performance.now()); updateButtons(); };
+$("speed").onchange = () => { if (player) player.setSpeed(+$("speed").value, performance.now()); };
+
+function updateButtons() {
+  const st = player ? player.state(performance.now()).status : "ready";
+  $("start").disabled = busy || !result || ["drawing", "pausing", "paused", "returning"].includes(st);
+  $("start").textContent = ["done", "cancelled"].includes(st) ? "다시 그리기" : "그리기 시작";
+  $("pause").disabled = !["drawing", "pausing"].includes(st);
+  $("pauseStroke").disabled = st !== "drawing";
+  $("resume").disabled = !["paused", "pausing"].includes(st);
+  $("cancel").disabled = !["drawing", "pausing", "paused"].includes(st);
+}
+
+const cv = $("cv"), ctx = cv.getContext("2d");
+let paper = [210, 297];
+function sizeCanvas() {
+  if (result) paper = result.paper;
+  const W = Math.min(560, cv.parentElement.clientWidth - 4), H = W * paper[1] / paper[0], dpr = devicePixelRatio || 1;
+  cv.style.width = W + "px"; cv.style.height = H + "px"; cv.width = W * dpr; cv.height = H * dpr;
+  ctx.setTransform(dpr * W / paper[0], 0, 0, -dpr * H / paper[1], 0, dpr * H);
+}
+function draw() {
+  ctx.clearRect(0, 0, paper[0], paper[1]);
+  if (!result) return;
+  const k = paper[0] / cv.clientWidth;
+  ctx.lineJoin = ctx.lineCap = "round";
+  const s = player ? player.state(performance.now()) : null;
+  ctx.lineWidth = 1.6 * k; ctx.strokeStyle = s ? "#cfd3da" : "#222";
+  for (const p of result.paths) { ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]); for (const q of p) ctx.lineTo(q[0], q[1]); ctx.stroke(); }
+  if (!s) return;
+  ctx.strokeStyle = "#111"; ctx.lineWidth = 1.8 * k; ctx.beginPath();
+  for (const [a, b] of player.drawnSegments(s.t)) { ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+  ctx.stroke();
+  ctx.beginPath(); ctx.arc(s.x, s.y, 6 * k, 0, 7);
+  if (s.pen) { ctx.fillStyle = "#e5484d"; ctx.fill(); } else { ctx.lineWidth = 2 * k; ctx.strokeStyle = "#e5484d"; ctx.stroke(); }
+}
+const MSG = { drawing: ["그리는 중", "busy"], pausing: ["지금 선을 다 그리고 멈춰요...", "busy"], paused: ["멈춤 (펜을 든 채 기다리는 중)", "pause"],
+              returning: ["취소 중... 펜을 들고 원점으로 가요", "busy"], cancelled: ["취소했어요. 펜을 들고 원점으로 돌아왔어요", ""], done: ["다 그렸어요!", "ok"] };
+let lastStatus = null;
+function frame() {
+  if (player) {
+    const s = player.state(performance.now());
+    $("fill").style.width = s.progress + "%";
+    $("nums").innerHTML = `<span>진행 <b>${Math.floor(s.progress)}%</b></span><span>실제 기계 기준 지난 시간 <b>${fmt(s.t)}</b></span>`
+      + (s.status === "done" ? "" : `<span>남은 시간 <b>${fmt(s.remaining)}</b></span>`);
+    if (s.status !== lastStatus) { lastStatus = s.status; if (MSG[s.status]) setMsg(...MSG[s.status]); updateButtons(); }
+    draw();
+  }
+  requestAnimationFrame(frame);
+}
+window.addEventListener("resize", () => { sizeCanvas(); draw(); });
+sizeCanvas();
+loadPresets().then(() => choosePreset("bear"));
+requestAnimationFrame(frame);
+</script></body></html>

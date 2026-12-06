@@ -40,3 +40,26 @@ def test_process_bad_mode():
 def test_process_too_big():
     code, r = web.process_bytes(b"x" * (web.MAX_BODY + 1), "detail")
     assert code == 413
+
+
+def test_player_js():
+    """브라우저 재생기 시험(node). node 가 없으면 건너뛴다"""
+    import shutil
+    import subprocess
+    import pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node 없음")
+    r = subprocess.run([node, os.path.join(ROOT, "tests", "test_player.mjs")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_preset_files_complete():
+    import json
+    idx = json.load(open(os.path.join(ROOT, "web", "public", "presets", "index.json"), encoding="utf-8"))
+    assert len(idx) == 6
+    for p in idx:
+        for m in ("detail", "outline", "color"):
+            f = os.path.join(ROOT, "web", "public", "presets", f"{p['id']}.{m}.json")
+            r = json.load(open(f, encoding="utf-8"))
+            assert r["timeline"] and r["info"]["seconds"] == p["seconds"][m]
