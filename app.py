@@ -57,6 +57,28 @@ def update(**kw):
         S["ver"] += 1
 
 
+# ---------------- 0. 시험 그림 프리셋 ----------------
+PRESET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets")
+
+
+def preset_list():
+    """presets/presets.json 목록 [{id, name, file, kind, credit}]"""
+    try:
+        with open(os.path.join(PRESET_DIR, "presets.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except OSError:
+        return []
+
+
+def preset_bytes(pid):
+    """프리셋 그림 파일 바이트. 목록에 없는 id 면 None (경로를 바깥으로 못 나가게 목록으로만 찾는다)"""
+    for p in preset_list():
+        if p["id"] == pid:
+            with open(os.path.join(PRESET_DIR, p["file"]), "rb") as f:
+                return f.read()
+    return None
+
+
 # ---------------- 1. 사진 받기 + 대상 찾기 ----------------
 def handle_upload(data):
     with lock:
@@ -322,6 +344,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif path == "/api/presets":
+            self.send_json(200, [{**p, "thumb": f"/presets/{p['file']}"} for p in preset_list()])
+        elif path.startswith("/presets/"):
+            name = os.path.basename(path)
+            if name not in {p["file"] for p in preset_list()}:
+                return self.send_error(404)
+            with open(os.path.join(PRESET_DIR, name), "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         elif path == "/api/status":
             with lock:
                 self.send_json(200, dict(S))
@@ -357,6 +392,12 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(data) if data else {}
         except ValueError:
             return self.send_json(400, {"error": "요청이 이상해요"})
+        if path == "/api/preset":
+            data = preset_bytes(str(req.get("id", "")))
+            if data is None:
+                return self.send_json(404, {"error": "그런 프리셋이 없어요"})
+            code, obj = handle_upload(data)
+            return self.send_json(code, obj)
         if path == "/api/select":
             try:
                 ok = select(int(req["index"]), req.get("mode"))
@@ -406,6 +447,10 @@ PAGE = r"""<!doctype html>
   .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
   h2 { font-size:14px; margin:0 0 10px; color:var(--mute); font-weight:600; }
   .drop { display:block; border:2px dashed #c7c7cf; border-radius:10px; padding:22px 12px; text-align:center; cursor:pointer; color:var(--mute); }
+  .presets { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:12px; }
+  .presets button { border:1px solid var(--line); border-radius:10px; background:#fff; padding:6px; cursor:pointer; font:inherit; font-size:13px; color:inherit; }
+  .presets img { width:100%; aspect-ratio:1; object-fit:contain; background:#fafafa; border-radius:6px; display:block; margin-bottom:4px; }
+  .presets button:disabled { opacity:.5; cursor:default; }
   .drop.over { border-color:var(--accent); background:#eef3fd; color:var(--accent); }
   .drop b { color:var(--ink); }
   #det { width:100%; border-radius:8px; border:1px solid var(--line); margin-top:12px; background:#fafafa; }
@@ -442,6 +487,7 @@ PAGE = r"""<!doctype html>
   <section>
     <div class="card">
       <h2>1. 그림 올리기</h2>
+      <div class="presets" id="presets"></div>
       <label class="drop" id="drop">
         <input type="file" id="file" accept="image/*" hidden>
         <b>파일 선택</b> 또는 여기로 끌어다 놓기
@@ -503,6 +549,17 @@ async function upload(f) {
   poll();
 }
 $('file').onchange = e => upload(e.target.files[0]);
+fetch('/api/presets').then(r => r.json()).then(list => list.forEach(p => {
+  const b = document.createElement('button');
+  b.innerHTML = `<img src="${p.thumb}" alt="">${p.name}`;
+  b.onclick = async () => {
+    $('msg').textContent = `${p.name} 불러오는 중...`;
+    const r = await fetch('/api/preset', { method:'POST', body: JSON.stringify({ id: p.id }) });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); $('msg').textContent = j.error || '실패'; }
+    poll();
+  };
+  $('presets').appendChild(b);
+}));
 const drop = $('drop');
 ['dragenter','dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave','drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
@@ -602,6 +659,7 @@ function render(s) {
   $('cancel').disabled = !['drawing','paused'].includes(st);
   $('again').disabled = busy;
   drop.style.pointerEvents = busy ? 'none' : ''; drop.style.opacity = busy ? .5 : 1;
+  document.querySelectorAll('#presets button').forEach(b => b.disabled = busy);
   $('gdl').classList.toggle('hide', !s.gcode); if (s.gcode) $('gdl').href = s.gcode;
 
   $('det').classList.toggle('hide', !s.detected);

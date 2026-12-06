@@ -63,3 +63,22 @@ def test_preset_files_complete():
             f = os.path.join(ROOT, "web", "public", "presets", f"{p['id']}.{m}.json")
             r = json.load(open(f, encoding="utf-8"))
             assert r["timeline"] and r["info"]["seconds"] == p["seconds"][m]
+
+
+def test_build_web_layout(tmp_path):
+    import importlib.util as iu
+    sp = iu.spec_from_file_location("build_web", os.path.join(ROOT, "tools", "build_web.py"))
+    bw = iu.module_from_spec(sp)
+    sp.loader.exec_module(bw)
+    out = bw.build(str(tmp_path / "b"))
+    have = {os.path.relpath(os.path.join(d, f), out) for d, _, fs in os.walk(out) for f in fs}
+    for need in ["api/process.py", "public/index.html", "public/player.js", "public/presets/index.json",
+                 "requirements.txt", "vercel.json", ".python-version", "drawbot.py", "motion.py", "machine.py",
+                 "lineart.py", "segment.py", "models/birefnet_lite_fp16.onnx",
+                 "models/opensketch_style_512x512.onnx"]:
+        assert need in have, need
+    for banned in ["app.py", "fakegrbl.py", "grbl.py", "setup_grbl.py"]:
+        assert banned not in have
+    assert not any(p.startswith("tests/") for p in have)
+    total = sum(os.path.getsize(os.path.join(out, p)) for p in have)
+    assert total < 300 * 1024 * 1024
