@@ -9,7 +9,7 @@ import drawbot as db
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRESETS = json.load(open(os.path.join(ROOT, "presets", "presets.json"), encoding="utf-8"))
 EXPECT = {"bear": "character", "cat-line": "lineart", "emoji": "illustration",
-          "astronaut": "photo", "coffee": "photo", "friends": "character"}
+          "astronaut": "photo", "coffee": "photo", "chiikawa": "character"}
 
 
 def test_six_presets_with_ids():

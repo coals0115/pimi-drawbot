@@ -4,7 +4,7 @@ import app
 
 def test_preset_list_and_bytes():
     ids = [p["id"] for p in app.preset_list()]
-    assert ids[:6] == ["bear", "cat-line", "emoji", "astronaut", "coffee", "friends"]   # 뒤에 이 맥 전용이 붙을 수 있다
+    assert ids[:6] == ["bear", "cat-line", "emoji", "astronaut", "coffee", "chiikawa"]   # 뒤에 이 맥 전용이 붙을 수 있다
     assert app.preset_bytes("bear")[:8] == b"\x89PNG\r\n\x1a\n"
     assert app.preset_bytes("../machine") is None and app.preset_bytes("nope") is None
 

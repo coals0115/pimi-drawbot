@@ -7,7 +7,7 @@
   emoji     Microsoft Fluent Emoji 3D 곰 (MIT)   → 테두리 없는 그림
   astronaut NASA 우주비행사 사진 (공개 도메인, scikit-image 샘플) → 실사 사람
   coffee    커피잔 사진 (CC0, Rachel Michetti, scikit-image 샘플)  → 실사 사물
-  friends   직접 그린 캐릭터 셋                  → 긴 그림
+  chiikawa  치이카와 셋 (사용자 제공, 저작권 nagano)   → 캐릭터 여럿
 
 실행: python tools/make_preset_images.py
 """
@@ -130,13 +130,9 @@ def main():
     items.append({"id": "coffee", "name": "커피잔 사진", "file": "coffee.png", "kind": "photo",
                   "credit": "Rachel Michetti (CC0), scikit-image 샘플 coffee"})
 
-    img = canvas(1100, 1450)                     # A4 세로에 맞게 위 둘, 아래 하나
-    bunny(img, 290, 400, 0.85)
-    chick(img, 810, 470, 0.85)
-    bear(img, 550, 960, 0.95, body=(150, 190, 235))
-    cv2.imwrite(os.path.join(OUT, "friends.png"), img)
-    items.append({"id": "friends", "name": "친구들 셋", "file": "friends.png", "kind": "character",
-                  "credit": "직접 그림 (이 레포, MIT)"})
+    # 캐릭터 셋: 사용자가 고른 치이카와 그림 (presets/chiikawa.png 는 손으로 넣어 둔 파일, 여기서 만들지 않음)
+    items.append({"id": "chiikawa", "name": "치이카와 셋", "file": "chiikawa.png", "kind": "character",
+                  "credit": "치이카와 © nagano — 학교 과제 시연용 예시"})
 
     with open(os.path.join(OUT, "presets.json"), "w", encoding="utf-8") as f:
         json.dump(items, f, ensure_ascii=False, indent=2)

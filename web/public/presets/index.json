@@ -60,15 +60,15 @@
   }
  },
  {
-  "id": "friends",
-  "name": "친구들 셋",
+  "id": "chiikawa",
+  "name": "치이카와 셋",
   "kind": "character",
-  "credit": "직접 그림 (이 레포, MIT)",
-  "thumb": "presets/friends.jpg",
+  "credit": "치이카와 © nagano — 학교 과제 시연용 예시",
+  "thumb": "presets/chiikawa.jpg",
   "seconds": {
    "detail": 70,
-   "outline": 35,
-   "color": 60
+   "outline": 28,
+   "color": 48
   }
  }
 ]
