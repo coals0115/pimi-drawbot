@@ -5,3 +5,6 @@ out/
 *.onnx
 capture.jpg
 models/
+.superpowers/
+.web-build/
+.vercel/

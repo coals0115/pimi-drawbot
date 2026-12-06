@@ -25,6 +25,34 @@ def test_optimize_keeps_drawing_and_reduces_travel():
     assert db.pen_up_length(opt) <= db.pen_up_length(greedy) + 1e-6
 
 
+def test_merge_lines_joins_touching_ends():
+    p = [np.array([[0.0, 0], [10, 0]]), np.array([[10.1, 0], [20, 0]]), np.array([[30.0, 0], [40, 0]])]
+    m = db.merge_lines(p, 0.3)
+    assert len(m) == 2
+    assert db.path_length([max(m, key=len)]) == pytest.approx(20.0, abs=1e-6)   # 10 + 틈 0.1 + 9.9
+
+
+def test_merge_lines_flips():
+    p = [np.array([[0.0, 0], [10, 0]]), np.array([[20.0, 0], [10.1, 0]])]
+    m = db.merge_lines(p, 0.3)
+    assert len(m) == 1 and len(m[0]) == 4
+
+
+def test_two_opt_not_worse_than_greedy():
+    g = db.order_paths(rand_paths(150, seed=3))
+    assert db.pen_up_length(db.two_opt(g)) <= db.pen_up_length(g) + 1e-6
+    assert sorted(len(p) for p in db.two_opt(g)) == sorted(len(p) for p in g)
+
+
+def test_optimize_without_vpype(monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "vpype", None)
+    monkeypatch.setitem(sys.modules, "vpype_cli", None)
+    paths = rand_paths()
+    opt = db.optimize(paths)
+    assert db.pen_up_length(opt) < db.pen_up_length(paths)
+
+
 def test_smooth_keeps_endpoints_and_shape():
     t = np.linspace(0, np.pi, 200)
     stair = np.round(np.column_stack([100 * np.cos(t), 100 * np.sin(t)]))     # 픽셀 계단

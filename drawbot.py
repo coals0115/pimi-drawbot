@@ -666,33 +666,100 @@ def order_paths(paths):
     return ordered
 
 
-def optimize(paths, merge_mm=None, two_opt=True):
+def merge_lines(paths, tol):
+    """끝점이 tol(mm) 안으로 붙은 선을 하나로 잇는다. 필요하면 선 방향을 뒤집는다 (vpype linemerge 와 같은 일).
+    점은 하나도 버리지 않고 이어 붙이므로 그림 모양은 그대로다"""
+    rest = [np.asarray(p, float) for p in paths]
+    out = []
+    while rest:
+        cur = rest.pop(0)
+        changed = True
+        while changed and rest:
+            changed = False
+            starts = np.array([q[0] for q in rest])
+            ends = np.array([q[-1] for q in rest])
+            # 지금 선의 끝에 붙는 것: 그 선의 시작이 가깝거나(그대로), 끝이 가까우면(뒤집어서)
+            d_s = np.linalg.norm(starts - cur[-1], axis=1)
+            d_e = np.linalg.norm(ends - cur[-1], axis=1)
+            i, j = int(np.argmin(d_s)), int(np.argmin(d_e))
+            if min(d_s[i], d_e[j]) <= tol:
+                q = rest.pop(i) if d_s[i] <= d_e[j] else rest.pop(j)[::-1]
+                cur = np.vstack([cur, q])
+                changed = True
+                continue
+            # 지금 선의 시작 앞에 붙는 것
+            d_s = np.linalg.norm(starts - cur[0], axis=1)
+            d_e = np.linalg.norm(ends - cur[0], axis=1)
+            i, j = int(np.argmin(d_s)), int(np.argmin(d_e))
+            if min(d_s[i], d_e[j]) <= tol:
+                q = rest.pop(j) if d_e[j] <= d_s[i] else rest.pop(i)[::-1]
+                cur = np.vstack([q, cur])
+                changed = True
+        out.append(cur)
+    return out
+
+
+def two_opt(paths, passes=250):
+    """그리는 순서를 two-opt 로 다듬어 펜 든 이동을 줄인다. 선 방향 뒤집기도 함께 본다.
+    vpype(MIT) operations.py 의 linesort --two-opt 와 같은 방식(끝점 배열의 구간을 뒤집어 보기)이다"""
+    n = len(paths)
+    if n < 3:
+        return list(paths)
+    # 줄마다 [시작점, 번호, ~번호(뒤집힘 표시), 끝점] 을 복소수로
+    ep = np.zeros((n, 4), dtype=complex)
+    for k, p in enumerate(paths):
+        ep[k] = complex(*p[0]), k, ~k, complex(*p[-1])
+    i0 = np.arange(0, n - 1)
+    i1 = i0 + 1
+    min_value = -1e-10
+    for _ in range(passes):
+        improved = False
+        first = ep[0][0]
+        ups, downs = ep[i0, -1], ep[i1, 0]
+        delta = np.abs(first - downs) - np.abs(ups - downs)
+        k = int(np.argmin(delta))
+        if delta[k] < min_value:
+            ep[: k + 1] = np.flip(ep[: k + 1], (0, 1))
+            improved = True
+        for mid in range(1, n - 1):
+            idx = np.arange(mid, n - 1)
+            src, dst = ep[mid - 1, -1], ep[mid, 0]
+            ups, downs = ep[idx, -1], ep[idx + 1, 0]
+            delta = np.abs(src - ups) + np.abs(dst - downs) - np.abs(ups - downs) - np.abs(src - dst)
+            k = int(np.argmin(delta))
+            if delta[k] < min_value:
+                ep[mid: mid + k + 1] = np.flip(ep[mid: mid + k + 1], (0, 1))
+                improved = True
+        last = ep[-1, -1]
+        ups, downs = ep[i0, -1], ep[i1, 0]
+        delta = np.abs(ups - last) - np.abs(ups - downs)
+        k = int(np.argmin(delta))
+        if delta[k] < min_value:
+            ep[k + 1:] = np.flip(ep[k + 1:], (0, 1))
+            improved = True
+        if not improved:
+            break
+    out = []
+    for k in ep[:, 1].real.astype(int):
+        out.append(paths[~k][::-1] if k < 0 else paths[k])
+    return out
+
+
+def optimize(paths, merge_mm=None, use_two_opt=True):
     """그리는 시간 줄이기 — 그림 모양은 그대로 두고 펜 든 이동과 펜 오르내림만 줄인다.
-      1. 끝점이 merge_mm 안으로 붙은 선은 하나로 잇는다 (vpype linemerge: 펜을 한 번 덜 든다)
+      1. 끝점이 merge_mm 안으로 붙은 선은 하나로 잇는다 (펜을 한 번 덜 든다)
       2. 원점에서 가까운 선부터 greedy 로 순서를 정한다 (vpype linesort 기본과 같은 방식)
-      3. two-opt 로 순서를 한 번 더 다듬는다 (vpype linesort --two-opt)
-    vpype 가 없으면 2 만 한다"""
+      3. two-opt 로 순서를 한 번 더 다듬는다
+    two-opt 는 원점에서 출발·도착하는 길을 모르므로, greedy·two-opt·뒤집은 two-opt 중 펜 든 이동이 가장 짧은 것을 쓴다"""
     merge_mm = MERGE_MM if merge_mm is None else merge_mm
     if not paths:
         return []
-    try:
-        import vpype as vp
-        import vpype_cli
-    except ImportError:
-        return order_paths(paths)
-    lc = vp.LineCollection([p[:, 0] + 1j * p[:, 1] for p in paths])
-    if merge_mm > 0:
-        lc.merge(tolerance=merge_mm, flip=True)
-    greedy = order_paths([np.column_stack([ln.real, ln.imag]) for ln in lc])
-    if not two_opt or len(greedy) < 3:
+    merged = merge_lines(paths, merge_mm) if merge_mm > 0 else list(paths)
+    greedy = order_paths(merged)
+    if not use_two_opt or len(greedy) < 3:
         return greedy
-    doc = vp.Document()
-    doc.add(vp.LineCollection([p[:, 0] + 1j * p[:, 1] for p in greedy]), 1)
-    doc = vpype_cli.execute("linesort --two-opt", doc)
-    out = [np.column_stack([ln.real, ln.imag]) for ln in doc.layers[1]]
-    # two-opt 는 원점에서 출발·도착하는 길을 모르므로, 뒤집은 것까지 셋 중 펜 든 이동이 가장 짧은 것을 쓴다
-    cands = [greedy, out, [p[::-1] for p in out[::-1]]]
-    return min(cands, key=pen_up_length)
+    out = two_opt(greedy)
+    return min([greedy, out, [p[::-1] for p in out[::-1]]], key=pen_up_length)
 
 
 def pen_up_length(paths):
