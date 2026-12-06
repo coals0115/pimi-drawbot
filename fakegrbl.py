@@ -77,6 +77,7 @@ class FakeGrbl:
         self.spindle = (False, 0.0)
         self.spindle_stopped = False   # 0x9E 로 멈춤 중 끈 상태
         self.alarm = None
+        self.alarm_history = []
         self.strokes = []          # 그린 선 (작업 좌표 mm) 목록
         self._pen_was_down = False
         self.lines_received = []   # 시험용: 받은 줄 전부
@@ -144,6 +145,9 @@ class FakeGrbl:
                 if self.state in ("Run", "Jog"):
                     self.hold = True
                     self.state = "Hold:1" if self.v > 0 else "Hold:0"
+                elif self.state == "Idle":                   # 진짜 GRBL 도 Idle 에서 ! 를 받으면 Hold:0
+                    self.hold = True
+                    self.state = "Hold:0"
             elif ch == 0x7E:                                 # ~
                 if self.state.startswith("Hold") and not self.resuming:
                     if self.spindle_stopped:
@@ -194,6 +198,7 @@ class FakeGrbl:
         self.interp.wco = list(self.wco)
         if moving:
             self.alarm = 3
+            self.alarm_history.append(3)       # 시험용: $X 로 풀어도 경보가 났던 기록은 남긴다
             self.state = "Alarm"
             self.send("ALARM:3")
         elif self.alarm is not None:
@@ -240,12 +245,8 @@ class FakeGrbl:
                 if not self.wait_empty(gen):          # GRBL 은 G4·M3/M5 앞에서 움직임을 다 끝낸다
                     return None
                 if b.kind == "dwell":
-                    with self.lock:
-                        self.state = "Run" if not self.hold else self.state
+                    # 진짜 GRBL 은 G4 기다림 동안 움직임이 없어서 Idle 로 보고한다 (펜 기다림 중 Idle 이 자주 보임)
                     self._sleep_sim(b.seconds)
-                    with self.lock:
-                        if self.state == "Run" and not self.cur and not self.planner:
-                            self.state = "Idle"
                 else:
                     with self.lock:
                         self.spindle = b.spindle

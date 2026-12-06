@@ -114,7 +114,7 @@ def test_cancel_lifts_pen_returns_home_without_alarm(conn, fake, cfg):
     time.sleep(0.5)
     assert job.cancel()
     assert job.wait(60) == "cancelled"
-    assert fake.alarm is None, "다 선 뒤 리셋하면 경보가 안 난다"
+    assert fake.alarm_history == [], "다 선 뒤 리셋하면 경보가 안 난다"
     assert not fake.pen_down()
     assert math.dist(conn.status["wpos"][:2], (0, 0)) < 0.01
     # 취소 뒤 다시 그릴 수 있다
@@ -188,6 +188,73 @@ def test_learn_time_saves_factor_for_real_machine_only(cfg, tmp_path, monkeypatc
     assert machine.load()["speed"]["time_factor"] == 1.3
     J.measured_factor = 1.1
     assert db.learn_time(J, Real, cfg) == 1.2                # 지난 값과 반반
+
+
+def test_grbl_reset_mid_job_becomes_error_not_hang(conn, fake, cfg):
+    """검토 1: 그리는 중 GRBL 이 리셋되면 ok 가 영영 안 온다 → 멈춰 있지 말고 오류로"""
+    job = grbl.Job(conn, square(cfg, size=150, times=3), cfg).start()
+    time.sleep(0.5)
+    with fake.lock:
+        fake.soft_reset()                   # 전원 깜빡임 흉내
+    assert job.wait(30) == "error"
+    assert "리셋" in job.error or "경보" in job.error
+    assert not fake.pen_down()
+
+
+def test_disconnect_after_all_sent_ends_job(cfg):
+    """검토 4: 마지막 줄까지 보낸 뒤 USB 가 빠지면 끝나지 않던 것"""
+    f = fakegrbl.FakeGrbl({int(k[1:]): float(v) for k, v in machine.DEFAULTS["grbl"].items()}, speed=2)
+    f.start(port=0)
+    g = grbl.Grbl(f.url(), log=lambda *a: None).connect()
+    job = grbl.Job(g, square(cfg, size=40), cfg).start()
+    t0 = time.time()
+    while job.acked < len(job.lines) - 1 and time.time() - t0 < 30:
+        time.sleep(0.05)
+    f.close()                               # 다 보낸 뒤 끊김
+    assert job.wait(30) == "error"
+    g.close()
+
+
+def test_cancel_during_pen_dwell_no_alarm(conn, fake, cfg):
+    """검토 2: 펜 기다림(G4) 중 Idle 이 보일 때 취소해도 움직이는 중 리셋(ALARM:3)이 나지 않아야 함"""
+    cfg["pen"]["down_delay"] = cfg["pen"]["up_delay"] = 0.6        # 가짜 20배속에서도 Idle 이 보이게 길게
+    for delay in (0.25, 0.45, 0.65, 0.85):
+        job = grbl.Job(conn, square(cfg, size=10, times=20), cfg).start()
+        time.sleep(delay)
+        assert job.cancel()
+        assert job.wait(60) == "cancelled", job.error
+        assert fake.alarm_history == []
+
+
+def test_stop_ignores_stale_idle_status(conn, fake, cfg):
+    """검토 2 를 그대로 만든다: 손에 든 상태는 Idle(묵은 값)인데 기계는 이미 움직이는 중.
+    예전 코드는 이 Idle 을 믿고 바로 리셋해 ALARM:3 이 났다"""
+    conn.command("G1 X150 Y150 F3000")
+    time.sleep(0.15)
+    assert fake.state == "Run"
+    st = dict(conn.status, state="Idle")
+    conn.status = st                         # 0.2초 전 펜 기다림 때 받은 Idle 이 남아 있는 상황
+    job = grbl.Job(conn, ["G0 X0 Y0"], cfg)
+    job._stop_and_home()
+    assert fake.alarm_history == []
+
+
+def test_pause_resume_pause_keeps_pen_up(conn, fake, cfg):
+    """검토 10: 멈춤 → 재개 → 멈춤을 빨리 누르면 0x9E 가 두 번 가서 펜이 다시 내려오던 것"""
+    job = grbl.Job(conn, square(cfg, size=150, times=3), cfg).start()
+    time.sleep(0.4)
+    job.pause()
+    time.sleep(0.02)
+    job.resume()
+    time.sleep(0.02)
+    job.pause()
+    t0 = time.time()
+    while job.pen_lifted is None and time.time() - t0 < 10:
+        time.sleep(0.05)
+    time.sleep(0.5)
+    assert job.pen_lifted is True and not fake.pen_down()
+    job.resume()
+    assert job.wait(60) == "done"
 
 
 def test_reset_while_moving_raises_alarm(conn, fake, cfg):

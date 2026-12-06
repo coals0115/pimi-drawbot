@@ -141,14 +141,28 @@ def path_index_of_lines(gcode):
 
 
 # ---------------- 3. 그리기 ----------------
+def job_active():
+    """작업 스레드(그리기·취소·오류 복구)가 아직 기계를 쓰고 있나"""
+    job = G["job"]
+    return bool(job and (job.state in ("running", "paused", "cancelling", "recovering")
+                         or (job.thread and job.thread.is_alive())))
+
+
 def start_drawing():
-    with lock:
-        if S["state"] not in ("ready", "done", "cancelled") or not work["gcode"]:
-            return False, "그릴 준비가 안 됐어요"
     g = G["grbl"]
     if not g or not g.connected:
         return False, "플로터가 연결돼 있지 않아요"
-    job = grbl_mod.Job(g, work["gcode"], db.CFG, on_update=lambda j: None)
+    with lock:            # 「그리기 시작」을 두 번 눌러도 작업은 하나만 (검사와 상태 바꾸기를 한 번에)
+        if S["state"] not in ("ready", "done", "cancelled") or not work["gcode"] or job_active():
+            return False, "그릴 준비가 안 됐어요"
+        S["state"] = "drawing"
+        S["msg"] = "그리기 준비 중..."
+        S["ver"] += 1
+    try:
+        job = grbl_mod.Job(g, work["gcode"], db.CFG, on_update=lambda j: None)
+    except Exception as e:
+        update(state="error", msg=f"그리기 준비 실패: {e}")
+        return False, str(e)
     G["job"] = job
     update(state="drawing", msg="그리는 중", job=job_info(job))
     job.start()
@@ -174,52 +188,70 @@ def job_info(job):
 
 
 def monitor():
-    """0.25초마다 기계·작업 상태를 화면용 상태에 옮긴다"""
+    """0.25초마다 기계·작업 상태를 화면용 상태에 옮긴다. 한 번 실패해도 멈추지 않는다"""
     while True:
         time.sleep(0.25)
-        g = G["grbl"]
-        m = dict(S["machine"])
-        if g:
-            st = g.status
-            pen = db.CFG["pen"]
-            if pen["mode"] == "z":
-                down = bool(st.get("wpos")) and st["wpos"][2] < pen["z_up"] / 2
+        try:
+            monitor_once()
+        except Exception:
+            traceback.print_exc()
+            time.sleep(1)
+
+
+def pen_is_down(st):
+    """상태 보고로 펜이 내려갔는지. servo 는 스핀들 S 값, z 는 Z 높이로 본다"""
+    pen = db.CFG["pen"]
+    if pen["mode"] == "z":
+        return bool(st.get("wpos")) and st["wpos"][2] < (pen["z_up"] + pen["z_down"]) / 2
+    s = st.get("spindle") or 0
+    if pen.get("up_s") is not None:        # M3 S<up_s> 로 올리는 기계: 올림·내림 값의 가운데로 가른다
+        return s > (pen["up_s"] + pen["down_s"]) / 2
+    return s > 0
+
+
+def monitor_once():
+    """기계 상태와 작업 상태를 한 번 읽어 화면용 상태(S)에 옮긴다"""
+    g = G["grbl"]
+    m = dict(S["machine"])
+    if g:
+        st = g.status
+        down = pen_is_down(st)
+        m.update(connected=g.connected, state=st.get("state", ""),
+                 pos=[round(v, 1) for v in st["wpos"][:2]] if st.get("wpos") else None,
+                 pen_down=down, alarm=g.alarm)
+    kw = {"machine": m}
+    job = G["job"]
+    if job and S["state"] in ("drawing", "paused", "cancelling"):
+        kw["job"] = job_info(job)
+        if job.state == "done":
+            kw.update(state="done", msg=f"다 그렸어요! ({db.fmt_time(job.elapsed())})")
+            if G.get("learned") is not job:
+                G["learned"] = job
+                db.learn_time(job, g)
+        elif job.state == "cancelled":
+            kw.update(state="cancelled", msg="취소했어요. 펜을 들고 원점으로 돌아왔어요")
+        elif job.state == "recovering":
+            kw.update(state="cancelling", msg=f"오류로 멈추는 중: {job.error}. 펜을 들고 원점으로 가요")
+        elif job.state == "error":
+            kw.update(state="error", msg=f"그리기 중단: {job.error} (펜을 들고 원점으로 보냈어요)")
+        elif job.state == "paused":
+            if job.pause_kind == "stroke":
+                msg = "멈춤 (펜을 든 채 기다리는 중)" if job.pen_lifted else "지금 선을 다 그리고 멈춰요..."
+            elif job.pen_lifted is None:
+                msg = "멈추는 중..."
+            elif job.pen_lifted:
+                msg = "멈춤 (펜을 들고 기다리는 중)"
             else:
-                down = (st.get("spindle") or 0) > 0
-            m.update(connected=g.connected, state=st.get("state", ""),
-                     pos=[round(v, 1) for v in st["wpos"][:2]] if st.get("wpos") else None,
-                     pen_down=down, alarm=g.alarm)
-        kw = {"machine": m}
-        job = G["job"]
-        if job and S["state"] in ("drawing", "paused", "cancelling"):
-            kw["job"] = job_info(job)
-            if job.state == "done":
-                kw.update(state="done", msg=f"다 그렸어요! ({db.fmt_time(job.elapsed())})")
-                if G.get("learned") is not job:
-                    G["learned"] = job
-                    db.learn_time(job, g)
-            elif job.state == "cancelled":
-                kw.update(state="cancelled", msg="취소했어요. 펜을 들고 원점으로 돌아왔어요")
-            elif job.state == "error":
-                kw.update(state="error", msg=f"그리기 중단: {job.error} (펜을 들고 원점으로 보냈어요)")
-            elif job.state == "paused":
-                if job.pause_kind == "stroke":
-                    msg = "멈춤 (펜을 든 채 기다리는 중)" if job.pen_lifted else "지금 선을 다 그리고 멈춰요..."
-                elif job.pen_lifted is None:
-                    msg = "멈추는 중..."
-                elif job.pen_lifted:
-                    msg = "멈춤 (펜을 들고 기다리는 중)"
-                else:
-                    msg = "멈춤. 펜이 종이에 닿아 있어요. 오래 멈출 거면 재개 뒤 「이 선 끝나고 멈춤」을 쓰세요"
-                kw.update(state="paused", msg=msg)
-            elif job.state == "cancelling":
-                kw.update(state="cancelling", msg="취소 중... 펜을 들고 원점으로 가요")
-            elif job.state == "running":
-                kw.update(state="drawing", msg="그리는 중")
-        with lock:
-            changed = any(S.get(k) != v for k, v in kw.items())
-        if changed:
-            update(**kw)
+                msg = "멈춤. 펜이 종이에 닿아 있어요. 오래 멈출 거면 재개 뒤 「이 선 끝나고 멈춤」을 쓰세요"
+            kw.update(state="paused", msg=msg)
+        elif job.state == "cancelling":
+            kw.update(state="cancelling", msg="취소 중... 펜을 들고 원점으로 가요")
+        elif job.state == "running":
+            kw.update(state="drawing", msg="그리는 중")
+    with lock:
+        changed = any(S.get(k) != v for k, v in kw.items())
+    if changed:
+        update(**kw)
 
 
 def control(action):
@@ -231,7 +263,7 @@ def control(action):
             return job.pause(at_stroke_end=True)
         return {"pause": job.pause, "resume": job.resume, "cancel": job.cancel}[action]()
     g = G["grbl"]
-    if not g or S["state"] in BUSY:
+    if not g or S["state"] in BUSY or job_active():
         return False
     try:
         if action == "pen_up":
@@ -338,9 +370,14 @@ class Handler(BaseHTTPRequestHandler):
             ok = control(req.get("action"))
             self.send_json(200 if ok else 409, {"ok": ok})
         elif path == "/api/connect":
+            g = G["grbl"]
+            if g and not g.connected and not job_active():
+                g.close()                          # 끊긴 연결은 닫고 새로 연다 (윈도 COM 포트는 한 곳만 열린다)
+                G["grbl"] = None
             if not G["grbl"]:
                 connect_machine()
-            self.send_json(200, {"ok": bool(G["grbl"])})
+            ok = bool(G["grbl"]) and G["grbl"].connected
+            self.send_json(200 if ok else 503, {"ok": ok})
         elif path == "/api/reset":
             with lock:
                 busy = S["state"] in BUSY
