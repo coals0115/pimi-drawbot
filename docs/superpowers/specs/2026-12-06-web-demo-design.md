@@ -25,14 +25,14 @@
 
 - Vercel Hobby: 함수 메모리 2GB / 1 vCPU 고정, 요청 최대 300초, 파이썬 묶음 500MB(압축 전), 요청 본문 4.5MB, 응답 4.5MB, 월 Active CPU 4시간
 - 파이썬 함수: `api/*.py` 에 `handler`(BaseHTTPRequestHandler) 클래스, 의존성은 `requirements.txt`, 기본 Python 3.12. 정적 파일은 `public/`
-- BiRefNet_lite ONNX(MIT): fp16 115MB, 입력 1024×1024 고정, 이 맥 CPU 1스레드 장당 11-16초
+- 대상 분리 모델: 처음엔 BiRefNet_lite ONNX(MIT)를 골랐으나, 1024×1024 입력이라 최대 메모리 약 7GB로 Vercel 2GB에서 죽었다(배포 실측). **U²-Net ONNX(Apache-2.0, 320×320, 176MB)로 바꿨다**: 최대 약 0.6GB·장당 1초 안쪽, 시험 그림 20장 비교에서 Apple Vision과 거의 같음
 - 리눅스 패키지 실측: onnxruntime + opencv-headless + numpy + vpype + matplotlib = 519MB → vpype·matplotlib 을 서버에서 빼야 한다
 
 ## 접근 (고른 것: A)
 
 | 안 | 내용 | 득실 |
 |---|---|---|
-| **A. Vercel 함수 + 브라우저 재생** | 서버는 사진 → 선·G-code·시간표 계산 한 번. 그리기 재생은 브라우저 | 0원, 같은 파이썬 코드, 동시 사용 OK. 사진 처리 15-30초(추정), 대상 분리는 BiRefNet(맥 Vision보다 약간 못함) |
+| **A. Vercel 함수 + 브라우저 재생** | 서버는 사진 → 선·G-code·시간표 계산 한 번. 그리기 재생은 브라우저 | 0원, 같은 파이썬 코드, 동시 사용 OK. 사진 처리 실측 8-15초(처음 켜짐 포함), 대상 분리는 U²-Net(맥 Vision보다 약간 못함) |
 | B. 컨테이너(Fly.io) | 지금 앱을 세션 분리해 그대로 | 코드 변경 적음. 2GB 상시면 유료 |
 | C. 전부 브라우저(Pyodide) | 서버 없음 | 작업 가장 큼, 사용자 다운로드 큼 |
 | D. 맥 + Cloudflare 터널 | 코드 거의 그대로 | 맥이 켜져 있어야, 주소가 매번 바뀜 |
@@ -45,7 +45,7 @@
 
 - **vpype 의존성 제거**: `linemerge`(끝점 잇기)와 `linesort --two-opt`를 `drawbot.py` 안에 numpy로 직접 구현한다(vpype MIT 코드 방식을 따르고 출처를 주석에 남김). 로컬·서버 결과가 같아진다
 - **matplotlib 은 미리보기 PNG에만** 쓰므로 함수 안에서만 import 한다(이미 그렇다). 서버는 미리보기를 브라우저 캔버스로 그린다
-- **대상 분리에 ONNX 백엔드 추가**(`segment.py`): 맥은 Apple Vision 그대로, 그 밖은 BiRefNet_lite ONNX(onnxruntime). torch 백엔드는 남기되 선택 사항으로. `requirements.txt` 에서 torch 묶음을 빼 `requirements-torch.txt` 로 옮긴다 → 윈도 팀원 설치도 가벼워진다
+- **대상 분리에 ONNX 백엔드 추가**(`segment.py`): 맥은 Apple Vision 그대로, 그 밖은 U²-Net ONNX(onnxruntime, 메모리 절약 설정). torch 백엔드는 남기되 선택 사항으로. `requirements.txt` 에서 torch 묶음을 빼 `requirements-torch.txt` 로 옮긴다 → 윈도 팀원 설치도 가벼워진다
 - 모델 파일은 `models/` 에 두고 없으면 내려받는다(이미 선화 모델이 이 방식). 서버 배포 때는 빌드 폴더에 미리 넣는다
 
 ### 2. 처리 결과 형식 (서버·로컬 공통, `drawbot.result_json`)

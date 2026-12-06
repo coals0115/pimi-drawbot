@@ -6,6 +6,15 @@
 사진·그림 → 대상 떼어 내기 → 선 뽑기 → 종이 좌표·선 정리·순서 → G-code → 아두이노(GRBL) → 펜 플로터
 ```
 
+## 체험판 (설치 없이)
+
+**https://pimi-drawbot-demo.vercel.app** — 프리셋 6개를 고르거나 내 그림을 올리면, 화면 속 가짜 기계가 실제 기계와 같은 순서·시간 계산으로 그린다. 멈춤·이 선 끝나고 멈춤·재개·취소, 재생 속도를 바꿀 수 있다.
+
+- 서버(Vercel 파이썬 함수)는 사진 한 장을 「선 + 시간표」로 바꾸는 일만 한다(`web/api/process.py`). 그리기 재생은 브라우저가 한다(`web/public/player.js`). 서버에 상태가 없어 여러 명이 동시에 써도 섞이지 않는다
+- 사진 처리는 보통 10-20초(처음 켜질 때 포함). 대상 분리는 U²-Net(맥 시연판은 Apple Vision이라 조금 더 깔끔하다)
+- 다시 배포: `python tools/make_presets.py`(맥에서, 프리셋 다시 계산할 때) → `python tools/build_web.py` → `vercel deploy --prod --cwd .web-build`
+- 이 컴퓨터에서 띄워 보기: `python tools/serve_web.py` → http://localhost:8100
+
 ## 설치
 
 ```bash
@@ -92,7 +101,7 @@ python drawbot.py photo.png --color             # 색 영역 경계로
 
 | 파일 | 하는 일 |
 |---|---|
-| `segment.py` | 그릴 대상 떼어 내기. 맥은 Apple Vision, 그 밖은 BiRefNet_lite |
+| `segment.py` | 그릴 대상 떼어 내기. 맥은 Apple Vision, 그 밖은 U²-Net ONNX (torch 판 BiRefNet 은 선택) |
 | `lineart.py` | 실사 사진 → 선 그림 (Informative Drawings ONNX, 처음 쓸 때 `models/`에 내려받음) |
 | `drawbot.py` | 선 뽑기, 종이 좌표, 선 정리·순서, G-code, 예상 시간, 명령줄 실행 |
 | `machine.py` | 기계 설정(`machine.json`): 펜 명령, 속도, 종이 |
@@ -100,7 +109,10 @@ python drawbot.py photo.png --color             # 색 영역 경계로
 | `grbl.py` | GRBL 연결: 보내기, 상태 조회, 멈춤·재개·취소, 진행률·남은 시간 |
 | `fakegrbl.py` | 가짜 GRBL (기계 없이 시험) |
 | `setup_grbl.py` | 조립한 날 처음 설정 도우미 |
-| `app.py` | 시연용 웹 화면 |
+| `app.py` | 시연용 웹 화면 (프리셋 6개 버튼 포함) |
+| `presets/` | 시험 그림 6장과 출처(`LICENSES.md`) |
+| `web/` | 체험판 (서버 함수, 화면, 재생기, 미리 처리한 프리셋) |
+| `tools/` | 프리셋 만들기, 체험판 빌드·로컬 실행 |
 
 ## 어떻게 동작하나
 
@@ -133,8 +145,8 @@ python drawbot.py photo.png --color             # 색 영역 경계로
 
 | | 맥 | 윈도 |
 |---|---|---|
-| 대상 분리 | Apple Vision (OS 내장, 약 0.1초) | BiRefNet_lite (MIT). GPU(cuda)가 있으면 빠르고, 없으면 CPU라 느릴 수 있다 |
+| 대상 분리 | Apple Vision (OS 내장, 약 0.1초) | U²-Net ONNX (Apache-2.0, 장당 1초 안쪽, 처음 쓸 때 약 176MB 내려받음). `requirements-torch.txt` 를 깔면 BiRefNet torch 판도 쓸 수 있다 |
 | 아두이노 포트 | `/dev/cu.usbmodem…` | `COM3` 등 |
 
-- 강제로 고르기: `DRAWBOT_SEG=apple-vision | birefnet | none`
+- 강제로 고르기: `DRAWBOT_SEG=apple-vision | onnx | birefnet | none`
 - `--grbl auto`는 이름·설명에 arduino, usbmodem, CH340 등이 들어간 포트가 하나일 때 그걸 쓴다. 못 찾거나 여러 개면 목록을 보여 주고 멈춘다. 호환 보드(CH340)는 맥에서 드라이버가 필요할 수 있다
