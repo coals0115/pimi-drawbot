@@ -57,6 +57,18 @@ def test_distance_calibration(factory, monkeypatch):
     assert f.settings[100] == pytest.approx(250 * 100 / 98, rel=1e-3)
 
 
+def test_test_draw_box(factory, monkeypatch):
+    f, g, cfg = factory
+    for k, v in ((100, 80), (110, 5000), (111, 5000), (120, 500), (121, 500)):
+        f.settings[k] = v
+    feed(monkeypatch, ["y"])
+    setup_grbl.Setup(g, cfg).test_draw()
+    drawn = [s for s in f.strokes if len(s) > 1]
+    assert len(drawn) == 2                       # 네모, 대각선
+    xs = [p[0] for p in drawn[0] + drawn[1]]
+    assert min(xs) == pytest.approx(15, abs=0.2) and max(xs) == pytest.approx(195, abs=0.2)
+
+
 def test_origin_jog_and_set(factory, monkeypatch):
     f, g, cfg = factory
     f.settings[110] = f.settings[111] = 5000
