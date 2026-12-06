@@ -46,7 +46,7 @@
   "thumb": "presets/astronaut.jpg",
   "seconds": {
    "photo": 5067,
-   "detail": 254,
+   "detail": 1017,
    "outline": 21,
    "color": 111
   }
@@ -59,7 +59,7 @@
   "thumb": "presets/coffee.jpg",
   "seconds": {
    "photo": 3653,
-   "detail": 150,
+   "detail": 805,
    "outline": 18,
    "color": 67
   }

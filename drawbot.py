@@ -373,8 +373,9 @@ def extract_paths(img, mask, detail=False, ink=None, mode=None, kind=None):
         import lineart
         if lineart.available():
             try:
-                print("실사 사진 → 선화 모델로 선 뽑기")
-                return trace_lines(prune(thin(lineart.ink(img, mask)), 4), min_px=10, piece_min=10)
+                print("실사 사진 → 선화 모델로 선 뽑기 (선 굵기 그대로 채움)")
+                # 예전에는 선화를 가운데 한 줄로 깎아(thin) 그려 얼굴이 가늘고 흐릿했다. 캐릭터처럼 굵기 그대로 채운다
+                return solid_ink_paths(lineart.ink(img, mask))
             except Exception as e:              # 모델을 못 받는 등: 예전 방식으로
                 print(f"선화 모델 실패 → 색 경계로: {e}")
 
@@ -1311,8 +1312,10 @@ def build(img, obj, mode="detail", cfg=None):
         return paths, gcode, info
     raw = extract_paths(img, obj["mask"], ink=obj.get("ink"), mode=mode, kind=obj.get("kind"))
     mm = to_mm(raw, cfg)
-    if obj.get("kind") == "photo":           # 실사: 짧은 선은 대부분 털·옷감 잡선이라 길이로 버린다
-        mm = [p for p in mm if path_length([p]) >= MIN_LEN_MM]
+    if obj.get("kind") == "photo":           # 실사: 짧은 열린 선은 대부분 털·옷감 잡선이라 길이로 버린다
+        # 닫힌 고리(선을 채우는 테두리)는 짧아도 남긴다. 버리면 눈 같은 작은 선 속에 구멍이 났다
+        mm = [p for p in mm if np.allclose(p[0], p[-1]) or path_length([p]) >= MIN_LEN_MM]
+        mm = drop_lonely_short(mm, MIN_LEN_MM)
     else:                                    # 그림: 갈림길 사이 짧은 진짜 선은 남기고 외딴 잡선만 버린다
         mm = drop_lonely_short(mm, MIN_LEN_MM)
     if not mm:
