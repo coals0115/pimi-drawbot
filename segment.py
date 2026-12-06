@@ -6,25 +6,33 @@ YOLO처럼 이름(80종)을 붙이지 않으므로 캐릭터 그림도 잡는다
 
 어떤 방법을 쓸지는 처음 부를 때 한 번 정한다 (backend_name() 으로 확인)
   1. apple-vision : 맥(macOS 14+)이면 OS 내장 Vision. 설치할 모델 없음, 장당 약 0.1초
-  2. birefnet     : 그 밖(윈도·리눅스, 또는 Vision 실패). BiRefNet_lite(MIT).
-                    GPU 가 있으면 cuda / 맥 mps, 없으면 cpu (cpu 는 느릴 수 있음)
-  3. none         : 둘 다 못 쓰면 None 을 돌려주고, drawbot 이 예전 방식(배경색 기준)으로 간다
+  2. onnx         : 그 밖(윈도·리눅스·웹 서버). BiRefNet_lite(MIT)의 ONNX 판을 onnxruntime 으로.
+                    torch 가 필요 없어 설치가 가볍다. 모델(약 115MB)은 처음 쓸 때 models/ 에 내려받는다.
+                    CPU 한 코어로 장당 10-20초
+  3. birefnet     : 같은 모델의 torch 판 (requirements-torch.txt 를 깔았을 때만). GPU 가 있으면 빠르다
+  4. none         : 다 못 쓰면 None 을 돌려주고, drawbot 이 예전 방식(배경색 기준)으로 간다
 
-강제로 고르기: 환경변수 DRAWBOT_SEG=apple-vision | birefnet | none
+강제로 고르기: 환경변수 DRAWBOT_SEG=apple-vision | onnx | birefnet | none
+모델 폴더 바꾸기: 환경변수 DRAWBOT_MODELS (기본: 이 파일 옆 models/)
 
 설치
-  공통: pip install torch torchvision transformers timm kornia einops pillow
-  맥 추가: pip install pyobjc-framework-Vision pyobjc-framework-Quartz
+  공통: pip install -r requirements.txt   (onnxruntime 포함)
+  맥 추가: pip install -r requirements-mac.txt
+  torch 판을 쓰려면: pip install -r requirements-torch.txt
 """
 import os
 import platform
 import tempfile
+import urllib.request
 
 import cv2
 import numpy as np
 
 _backend = None      # 정해진 방법 이름
 _state = {}          # 불러 둔 모델 (한 번만 불러옴)
+MODEL_DIR = os.environ.get("DRAWBOT_MODELS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "models"))
+ONNX_FILE = "birefnet_lite_fp16.onnx"
+ONNX_URL = "https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/main/onnx/model_fp16.onnx"
 
 
 def backend_name():
@@ -38,6 +46,8 @@ def foreground_mask(img):
     try:
         if _backend == "apple-vision":
             m = _vision(img)
+        elif _backend == "onnx":
+            m = _onnx(img)
         elif _backend == "birefnet":
             m = _birefnet(img)
         else:
@@ -57,7 +67,8 @@ def _pick():
     if _backend is not None:
         return
     want = os.environ.get("DRAWBOT_SEG")
-    order = [want] if want else (["apple-vision", "birefnet"] if platform.system() == "Darwin" else ["birefnet"])
+    order = [want] if want else (["apple-vision", "onnx", "birefnet"] if platform.system() == "Darwin"
+                                 else ["onnx", "birefnet"])
     for name in order + ["none"]:
         if name == "none" or _available(name):
             _backend = name
@@ -67,7 +78,9 @@ def _pick():
 
 def _fallback():
     global _backend
-    _backend = "birefnet" if _backend == "apple-vision" and _available("birefnet") else "none"
+    order = ["apple-vision", "onnx", "birefnet", "none"]
+    nxt = order[order.index(_backend) + 1:] if _backend in order else ["none"]
+    _backend = next(n for n in nxt if n == "none" or _available(n))
     print(f"[segment] 바꾼 방법: {_backend}")
 
 
@@ -76,6 +89,9 @@ def _available(name):
         if name == "apple-vision":
             import Vision  # noqa: F401  (pyobjc)
             return hasattr(Vision, "VNGenerateForegroundInstanceMaskRequest")   # macOS 14+
+        if name == "onnx":
+            import onnxruntime  # noqa: F401
+            return True
         if name == "birefnet":
             import torch
             from transformers import AutoModelForImageSegmentation  # noqa: F401
@@ -122,7 +138,34 @@ def _vision(img):
     return (m > 0.5).astype(np.uint8) * 255
 
 
-# ---------------- 2. BiRefNet_lite (공통) ----------------
+# ---------------- 2. BiRefNet_lite ONNX (공통, torch 없이) ----------------
+def _onnx_session():
+    if "onnx" not in _state:
+        import onnxruntime as ort
+        path = os.path.join(MODEL_DIR, ONNX_FILE)
+        if not os.path.isfile(path):
+            os.makedirs(MODEL_DIR, exist_ok=True)
+            print(f"[segment] BiRefNet_lite ONNX 내려받는 중 (약 115MB, 처음 한 번): {ONNX_URL}")
+            tmp = path + ".part"
+            urllib.request.urlretrieve(ONNX_URL, tmp)
+            os.replace(tmp, path)
+        _state["onnx"] = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+    return _state["onnx"]
+
+
+def _onnx(img):
+    s = _onnx_session()
+    inp = s.get_inputs()[0]
+    x = cv2.resize(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), (1024, 1024)).astype(np.float32) / 255.0
+    x = (x - np.array([0.485, 0.456, 0.406], np.float32)) / np.array([0.229, 0.224, 0.225], np.float32)
+    x = x.transpose(2, 0, 1)[None].astype(np.float16 if "float16" in inp.type else np.float32)
+    out = s.run(None, {inp.name: x})[-1][0, 0].astype(np.float32)
+    p = 1.0 / (1.0 + np.exp(-out))
+    p = cv2.resize(p, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_LINEAR)
+    return (p > 0.5).astype(np.uint8) * 255
+
+
+# ---------------- 3. BiRefNet_lite torch 판 (선택) ----------------
 def _birefnet(img):
     import torch
     from PIL import Image
