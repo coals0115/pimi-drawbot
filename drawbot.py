@@ -1,31 +1,25 @@
 """
-물체 인식 → LCD 에서 선택 → 선택한 물체 외곽선 → G-code → 펜 플로터(GRBL) 로 그리기
+사진·그림 → 그릴 대상 떼어 내기 → 선 뽑기 → 종이 좌표·그리는 순서 → G-code → 펜 플로터(GRBL)
 
 흐름
   1. 사진 불러오기 (파일 또는 웹캠)
-  2. YOLOv8-seg 로 물체 인식 → 물체마다 이름 + 영역(마스크)
-     (ultralytics 가 없으면 rembg / 밝기 기준으로 '물체 1개' 로 대체)
-  3. 인식된 물체 목록을 LCD 아두이노로 보내고, 버튼으로 고른 번호를 받음
-     (--lcd 를 안 주면 터미널에서 번호 입력)
-  4. 고른 물체의 외곽선 + 안쪽 선(눈, 입 등) 뽑기 (--outline-only 면 바깥만)
-  5. 물체가 종이에 꽉 차게 mm 좌표로 변환, 그리는 순서 정리
-  6. G-code 저장 + 미리보기 그림 저장
-  7. --grbl 을 주면 플로터 아두이노로 전송해서 그리기
+  2. 그릴 대상 떼어 내기 (segment.py, 종류 무관 전경 분리. DRAWBOT_DETECT=yolo 면 YOLO 80종)
+  3. 선 뽑기: 테두리 있는 캐릭터는 테두리 가운데 한 줄, 실사 사진은 선화 모델(lineart.py), 그 밖은 색 경계
+  4. 종이(mm) 좌표로 바꾸고, 선을 합치고 그리는 순서를 다듬는다 (vpype)
+  5. G-code 저장 + 미리보기 + 예상 시간
+  6. --grbl 을 주면 플로터로 보내 그린다 (grbl.py: 진행률, Ctrl+C 로 취소)
 
-설치
-  pip install opencv-python numpy matplotlib pyserial ultralytics
-  pip install rembg      # 선택 (YOLO 가 못 잡을 때 배경 제거용)
+펜 명령·속도·종이 크기는 machine.json (machine.py) 에서 바꾼다.
 
 사용 예
-  python drawbot.py photo.jpg                          # 터미널에서 고르고 G-code 만 만들기
-  python drawbot.py photo.jpg --lcd COM4 --grbl COM3   # LCD 로 고르고 바로 그리기
-  python drawbot.py --camera 0 --lcd COM4 --grbl COM3  # 웹캠으로 찍어서
-  python drawbot.py photo.jpg --pick 1                 # 1번 물체 자동 선택 (테스트용)
-  python drawbot.py photo.jpg --outline-only           # 바깥 외곽선만
-  python drawbot.py photo.jpg --color                  # 색 영역별 경계선
+  python drawbot.py photo.jpg --pick 1            # G-code 와 미리보기만 (out/)
+  python drawbot.py photo.jpg --grbl auto         # 바로 그리기 (포트 자동)
+  python drawbot.py photo.jpg --grbl fake         # 가짜 GRBL 로 그려 보기 (기계 없이)
+  python drawbot.py --camera 0 --grbl auto        # 웹캠으로 찍어서
+  python drawbot.py photo.jpg --outline-only      # 바깥 외곽선만
+  python drawbot.py photo.jpg --color             # 색 영역별 경계선
 """
 import argparse
-import math
 import os
 import sys
 import time
@@ -33,14 +27,14 @@ import time
 import cv2
 import numpy as np
 
-# ---------------- 설정값 (기계에 맞게 조정) ----------------
-PAPER_W, PAPER_H = 210, 297   # 종이 크기 mm (A4 세로)
-MARGIN = 20                   # 종이 여백 mm
+import machine
+
+CFG = machine.load()
+
+# ---------------- 설정값 (선 뽑기) ----------------
 MIN_LEN_MM = 3                # 이보다 짧은 선은 버림
 SIMPLIFY_MM = 0.3             # 선 단순화 (클수록 점이 줄고 각짐)
-DRAW_SPEED = 1500             # 그리는 속도 mm/min
-PEN_DOWN = "M3 S90"           # 펜 내림 (서보 각도는 기계에 맞게)
-PEN_UP = "M5"                 # 펜 올림
+MERGE_MM = 0.3                # 끝점이 이만큼 가까운 선은 하나로 이어 그림 (펜을 덜 든다)
 CONF_MIN = 0.35               # 이 신뢰도보다 낮은 인식 결과는 버림
 YOLO_MODEL = "yolov8n-seg.pt" # 처음 실행 때 자동 다운로드 (DETECT="yolo" 일 때만 씀)
 DETECT = os.environ.get("DRAWBOT_DETECT", "foreground")  # "foreground"(종류 무관 통째로) / "yolo"(80종 이름)
@@ -129,7 +123,8 @@ def foreground_object(img):
         ink = remove_specks(strong & cv2.dilate(sil, np.ones((9, 9), np.uint8)))
         print("선 그림으로 판단 → 선을 그대로 따라 그림")
         x, y, w, h = cv2.boundingRect(sil)
-        return {"name": "object", "conf": 1.0, "mask": sil, "ink": ink, "box": (x, y, x + w, y + h)}
+        return {"name": "object", "conf": 1.0, "mask": sil, "ink": ink, "kind": "lineart",
+                "box": (x, y, x + w, y + h)}
 
     import segment
     m = segment.foreground_mask(img)
@@ -140,8 +135,13 @@ def foreground_object(img):
     ink = outline_ink(img, mask)            # 검은 테두리 캐릭터면 그 선을 그대로 따라 그림
     if ink is not None:
         print("테두리 있는 캐릭터로 판단 → 검은 선 가운데를 한 줄로 따라 그림")
+        kind = "character"
+    elif flat_background(img):
+        kind = "illustration"               # 테두리 없는 그림 (3D 이모지 등): 색 경계로
+    else:
+        kind = "photo"                      # 실사: 선화 모델로
     x, y, w, h = cv2.boundingRect(mask)
-    return {"name": "object", "conf": 1.0, "mask": mask, "ink": ink, "box": (x, y, x + w, y + h)}
+    return {"name": "object", "conf": 1.0, "mask": mask, "ink": ink, "kind": kind, "box": (x, y, x + w, y + h)}
 
 
 def outline_ink(img, mask, near_px=5, min_ratio=0.6):
@@ -340,53 +340,6 @@ def save_detections(img, items, out_png):
 
 
 # ======================= 3. 물체 고르기 =======================
-class LcdPanel:
-    """LCD 아두이노(lcd_menu.ino)와 주고받는 시리얼 통신
-
-    PC → 아두이노 : LIST <개수> / ITEM <이름> (개수만큼) / END
-                    MSG <윗줄>|<아랫줄>
-    아두이노 → PC : READY (켜졌을 때), SEL <번호 1부터>
-    """
-
-    def __init__(self, port, baud=9600):
-        import serial
-        self.ser = serial.Serial(port, baud, timeout=0.2)
-        time.sleep(2)                              # 포트 열면 아두이노가 리셋됨
-        self.ser.reset_input_buffer()
-
-    def send(self, line):
-        self.ser.write((line + "\n").encode("ascii", "replace"))
-        self.ser.flush()
-        time.sleep(0.03)
-
-    def message(self, top, bottom=""):
-        self.send(f"MSG {top[:16]}|{bottom[:16]}")
-
-    def send_list(self, names):
-        self.send(f"LIST {len(names)}")
-        for n in names:
-            self.send("ITEM " + n[:16])           # 16x2 LCD 는 한 줄 16글자, 영문만 표시됨
-        self.send("END")
-
-    def read_selection(self):
-        """버튼으로 고른 번호(0부터) 또는 None. 최대 0.2초만 기다림"""
-        line = self.ser.readline().decode(errors="ignore").strip()
-        if line.startswith("SEL ") and line[4:].isdigit():
-            return int(line[4:]) - 1
-        return None
-
-    def choose(self, names):
-        self.send_list(names)
-        print("LCD 에서 물체를 고르세요 (위/아래 버튼, 선택 버튼)")
-        while True:
-            k = self.read_selection()
-            if k is not None and 0 <= k < len(names):
-                return k
-
-    def close(self):
-        self.ser.close()
-
-
 def choose_in_terminal(names):
     for i, n in enumerate(names, 1):
         print(f"  {i}. {n}")
@@ -397,9 +350,10 @@ def choose_in_terminal(names):
 
 
 # ======================= 4. 외곽선 뽑기 =======================
-def extract_paths(img, mask, detail=False, ink=None, mode=None):
+def extract_paths(img, mask, detail=False, ink=None, mode=None, kind=None):
     """픽셀 좌표 선 목록. 각 원소는 (Nx2 배열, 닫힌선 여부)
-    mode: "outline"(바깥만) / "detail"(안쪽 선까지) / "color"(색 영역 경계). 없으면 detail 값으로 정함"""
+    mode: "outline"(바깥만) / "detail"(안쪽 선까지) / "color"(색 영역 경계). 없으면 detail 값으로 정함
+    kind: "photo" 면 detail 에서 선화 모델(lineart.py)로 선을 뽑는다 (없으면 색 경계로)"""
     mode = mode or ("detail" if detail else "outline")
     detail = mode != "outline"
     if mode == "color":
@@ -410,6 +364,14 @@ def extract_paths(img, mask, detail=False, ink=None, mode=None):
             cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
             return [(c[:, 0, :], True) for c in cnts if cv2.contourArea(c) > 0.002 * mask.size]
         return lineart_paths(ink)
+    if detail and kind == "photo" and os.environ.get("DRAWBOT_PHOTO", "lineart") == "lineart":
+        import lineart
+        if lineart.available():
+            try:
+                print("실사 사진 → 선화 모델로 선 뽑기")
+                return trace_lines(prune(thin(lineart.ink(img, mask)), 4), min_px=10)
+            except Exception as e:              # 모델을 못 받는 등: 예전 방식으로
+                print(f"선화 모델 실패 → 색 경계로: {e}")
 
     # 바깥 외곽선 + 물체 안의 구멍 (컵 손잡이 안쪽 같은 곳) 까지
     cnts, hier = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
@@ -635,28 +597,53 @@ def trace_lines(skel, min_px=12):
 
 
 # ======================= 5. mm 변환 + 순서 =======================
-def to_mm(paths):
+SMOOTH_PX = 1.5               # 픽셀 계단을 펴는 정도 (가우시안 σ, 픽셀). 펜 굵기보다 훨씬 작다
+
+
+def smooth(p, closed, sigma=None):
+    """픽셀을 따라 걸은 선은 계단 모양이라, 단순화 뒤에도 자잘하게 꺾인다.
+    GRBL 은 꺾일 때마다 속도를 줄이므로(junction deviation) 시간만 늘고 선은 삐뚤빼뚤해진다.
+    점 순서를 따라 살짝 평균 내 계단을 편다. 열린 선은 양 끝점을 그대로 둔다"""
+    sigma = SMOOTH_PX if sigma is None else sigma
+    n = len(p)
+    if sigma <= 0 or n < 5:
+        return p
+    r = int(3 * sigma)
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    k /= k.sum()
+    if closed:
+        ext = np.concatenate([p[-r:], p, p[:r]])
+        return np.column_stack([np.convolve(ext[:, i], k, "valid") for i in range(2)]).astype(np.float32)
+    ext = np.concatenate([np.repeat(p[:1], r, 0), p, np.repeat(p[-1:], r, 0)])
+    q = np.column_stack([np.convolve(ext[:, i], k, "valid") for i in range(2)]).astype(np.float32)
+    q[0], q[-1] = p[0], p[-1]
+    return q
+
+
+def to_mm(paths, cfg=None):
     """선택한 물체가 종이 여백 안에 꽉 차도록 (비율 유지)"""
+    cfg = cfg or CFG
     if not paths:
         return []
+    pw, ph, margin = cfg["paper"]["width"], cfg["paper"]["height"], cfg["paper"]["margin"]
     pts = np.vstack([p for p, _ in paths]).astype(np.float32)
     x0, y0 = pts.min(0)
     x1, y1 = pts.max(0)
     bw, bh = max(x1 - x0, 1), max(y1 - y0, 1)
-    area_w, area_h = PAPER_W - 2 * MARGIN, PAPER_H - 2 * MARGIN
+    area_w, area_h = pw - 2 * margin, ph - 2 * margin
     s = min(area_w / bw, area_h / bh)
-    ox = MARGIN + (area_w - bw * s) / 2
-    oy = MARGIN + (area_h - bh * s) / 2
+    ox = margin + (area_w - bw * s) / 2
+    oy = margin + (area_h - bh * s) / 2
 
     out = []
     for p, closed in paths:
-        p = p.astype(np.float32).reshape(-1, 1, 2)
+        p = smooth(p.astype(np.float32), closed).reshape(-1, 1, 2)
         if cv2.arcLength(p, closed) * s < MIN_LEN_MM:
             continue
         p = cv2.approxPolyDP(p, SIMPLIFY_MM / s, closed)[:, 0, :]
         if closed:
             p = np.vstack([p, p[:1]])            # 닫힌 선은 시작점으로 돌아와서 끝냄
-        mm = np.empty_like(p)
+        mm = np.empty_like(p, dtype=np.float64)
         mm[:, 0] = ox + (p[:, 0] - x0) * s
         mm[:, 1] = oy + (y1 - p[:, 1]) * s       # 사진 y 는 아래로, 기계 y 는 위로
         out.append(mm)
@@ -664,7 +651,7 @@ def to_mm(paths):
 
 
 def order_paths(paths):
-    """펜 든 채 이동하는 거리를 줄이도록 가까운 선부터"""
+    """펜 든 채 이동하는 거리를 줄이도록 가까운 선부터 (원점에서 출발하는 greedy, 선 방향 뒤집기 포함)"""
     remaining, ordered, pos = list(paths), [], np.zeros(2)
     while remaining:
         d0 = [np.linalg.norm(p[0] - pos) for p in remaining]
@@ -679,27 +666,85 @@ def order_paths(paths):
     return ordered
 
 
+def optimize(paths, merge_mm=None, two_opt=True):
+    """그리는 시간 줄이기 — 그림 모양은 그대로 두고 펜 든 이동과 펜 오르내림만 줄인다.
+      1. 끝점이 merge_mm 안으로 붙은 선은 하나로 잇는다 (vpype linemerge: 펜을 한 번 덜 든다)
+      2. 원점에서 가까운 선부터 greedy 로 순서를 정한다 (vpype linesort 기본과 같은 방식)
+      3. two-opt 로 순서를 한 번 더 다듬는다 (vpype linesort --two-opt)
+    vpype 가 없으면 2 만 한다"""
+    merge_mm = MERGE_MM if merge_mm is None else merge_mm
+    if not paths:
+        return []
+    try:
+        import vpype as vp
+        import vpype_cli
+    except ImportError:
+        return order_paths(paths)
+    lc = vp.LineCollection([p[:, 0] + 1j * p[:, 1] for p in paths])
+    if merge_mm > 0:
+        lc.merge(tolerance=merge_mm, flip=True)
+    greedy = order_paths([np.column_stack([ln.real, ln.imag]) for ln in lc])
+    if not two_opt or len(greedy) < 3:
+        return greedy
+    doc = vp.Document()
+    doc.add(vp.LineCollection([p[:, 0] + 1j * p[:, 1] for p in greedy]), 1)
+    doc = vpype_cli.execute("linesort --two-opt", doc)
+    out = [np.column_stack([ln.real, ln.imag]) for ln in doc.layers[1]]
+    # two-opt 는 원점에서 출발·도착하는 길을 모르므로, 뒤집은 것까지 셋 중 펜 든 이동이 가장 짧은 것을 쓴다
+    cands = [greedy, out, [p[::-1] for p in out[::-1]]]
+    return min(cands, key=pen_up_length)
+
+
+def pen_up_length(paths):
+    """펜 든 채 움직이는 거리 (원점 → 첫 선, 선 사이, 마지막 → 원점)"""
+    if not paths:
+        return 0.0
+    d = np.linalg.norm(paths[0][0])
+    for a, b in zip(paths, paths[1:]):
+        d += np.linalg.norm(b[0] - a[-1])
+    return float(d + np.linalg.norm(paths[-1][-1]))
+
+
 # ======================= 6. G-code + 미리보기 =======================
-def make_gcode(paths):
-    g = ["G21", "G90", PEN_UP, "G4 P0.3"]
+def make_gcode(paths, cfg=None):
+    cfg = cfg or CFG
+    up, down = machine.pen_up_lines(cfg), machine.pen_down_lines(cfg)
+    f = cfg["speed"]["draw"]
+    g = ["G21", "G90"] + up
     for p in paths:
         g.append(f"G0 X{p[0][0]:.2f} Y{p[0][1]:.2f}")
-        g += [PEN_DOWN, "G4 P0.2"]               # 펜 내려갈 시간
-        g += [f"G1 X{x:.2f} Y{y:.2f} F{DRAW_SPEED}" for x, y in p[1:]]
-        g += [PEN_UP, "G4 P0.2"]
+        g += down
+        g += [f"G1 X{x:.2f} Y{y:.2f} F{f:.0f}" for x, y in p[1:]]
+        g += up
     g += ["G0 X0 Y0"]
     return g
 
 
-def save_preview(paths, out_png):
+def estimate_seconds(gcode, cfg=None):
+    """가속·감속까지 넣은 예상 시간 (초). 실제 기계에서 재 보면 machine.json 의 speed 를 맞춘다"""
+    import motion
+    cfg = cfg or CFG
+    sp = cfg["speed"]
+    ends = motion.estimate(gcode, accel=sp["accel"], jd=sp["junction_deviation"], max_rate=sp["travel"])
+    return ends[-1] if ends else 0.0
+
+
+def fmt_time(sec):
+    sec = int(round(sec))
+    return f"{sec // 60}분 {sec % 60:02d}초" if sec >= 60 else f"{sec}초"
+
+
+def save_preview(paths, out_png, cfg=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    fig, ax = plt.subplots(figsize=(4.2, 5.94), dpi=150)
-    ax.add_patch(plt.Rectangle((0, 0), PAPER_W, PAPER_H, fill=False, color="0.6"))
+    cfg = cfg or CFG
+    pw, ph = cfg["paper"]["width"], cfg["paper"]["height"]
+    fig, ax = plt.subplots(figsize=(4.2, 4.2 * ph / pw), dpi=150)
+    ax.add_patch(plt.Rectangle((0, 0), pw, ph, fill=False, color="0.6"))
     for p in paths:
         ax.plot(p[:, 0], p[:, 1], "k-", lw=0.7)
-    ax.set_xlim(-2, PAPER_W + 2); ax.set_ylim(-2, PAPER_H + 2)
+    ax.set_xlim(-2, pw + 2); ax.set_ylim(-2, ph + 2)
     ax.set_aspect("equal"); ax.axis("off")
     fig.savefig(out_png, bbox_inches="tight"); plt.close(fig)
 
@@ -708,13 +753,35 @@ def path_length(paths):
     return sum(float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum()) for p in paths)
 
 
+def build(img, obj, mode="detail", cfg=None):
+    """대상 하나 → (mm 선 목록, G-code, 정보). 웹·명령줄이 같이 쓴다"""
+    cfg = cfg or CFG
+    raw = extract_paths(img, obj["mask"], ink=obj.get("ink"), mode=mode, kind=obj.get("kind"))
+    mm = to_mm(raw, cfg)
+    if not mm:
+        raise RuntimeError("그릴 선이 없음 (물체가 너무 작거나 마스크가 비었음)")
+    before = order_paths(mm)
+    paths = optimize(mm)
+    gcode = make_gcode(paths, cfg)
+    info = {
+        "lines": len(paths),
+        "length_m": path_length(paths) / 1000,
+        "pen_up_m": pen_up_length(paths) / 1000,
+        "seconds": estimate_seconds(gcode, cfg),
+        "lines_before": len(before),
+        "pen_up_before_m": pen_up_length(before) / 1000,
+        "seconds_before": estimate_seconds(make_gcode(before, cfg), cfg),
+    }
+    return paths, gcode, info
+
+
 # ======================= 7. 플로터로 전송 =======================
 _BOARD_WORDS = ("arduino", "usbmodem", "ch340", "ch34", "wchusbserial", "usb-serial", "usbserial", "cp210")
 
 
 def find_port(port):
     """'auto' 면 아두이노로 보이는 시리얼 포트를 찾아 이름을 돌려준다 (윈도 COM3 / 맥 /dev/cu.usbmodem…).
-    그 밖의 값은 그대로 돌려준다."""
+    그 밖의 값(포트 이름, socket://…)은 그대로 돌려준다."""
     if port != "auto":
         return port
     from serial.tools import list_ports
@@ -728,37 +795,51 @@ def find_port(port):
                      + ". --grbl 에 직접 적어 주세요.\n" + listing)
 
 
-def send_to_grbl(lines, port, on_progress=None, baud=115200):
-    """한 줄 보내고 'ok' 받으면 다음 줄"""
-    import serial
-    with serial.Serial(port, baud, timeout=5) as ser:
-        ser.write(b"\r\n\r\n")
-        time.sleep(2)
-        ser.reset_input_buffer()
-        last_pct = -1
-        for i, line in enumerate(lines, 1):
-            ser.write((line + "\n").encode())
-            while True:
-                resp = ser.readline().decode(errors="ignore").strip()
-                if resp == "ok":
-                    break
-                if resp.startswith(("error", "ALARM")):
-                    raise RuntimeError(f"{i}번째 줄 '{line}' 에서 GRBL 오류: {resp}")
-            pct = i * 100 // len(lines)
-            if pct != last_pct and pct % 5 == 0:
-                last_pct = pct
-                print(f"  그리는 중 {pct}%")
-                if on_progress:
-                    on_progress(pct)
+def open_grbl(port, fake_speed=1.0, fake_pen=None):
+    """포트 이름 → 연결된 grbl.Grbl. port 가 'fake' 면 가짜 GRBL 을 이 프로그램 안에 띄워 붙는다"""
+    import grbl
+    fake = None
+    if port == "fake":
+        import fakegrbl
+        settings = {int(k[1:]): float(v) for k, v in CFG["grbl"].items()}
+        fake = fakegrbl.FakeGrbl(settings, speed=fake_speed, pen=fake_pen or CFG["pen"]["mode"])
+        fake.start(port=0)
+        port = fake.url()
+        print(f"가짜 GRBL 사용 ({fake_speed:g}배속, 펜 {fake.pen_kind}) → {port}")
+    g = grbl.Grbl(find_port(port)).connect()
+    g.fake = fake
+    return g
+
+
+def draw(gcode, g, cfg=None):
+    """명령줄에서 그리기. Ctrl+C 를 누르면 펜을 들고 멈춘 뒤 원점으로 (취소)"""
+    import grbl
+    job = grbl.Job(g, gcode, cfg or CFG).start()
+    last = -1
+    try:
+        while job.state in ("ready", "running", "paused"):
+            p = int(job.progress)
+            if p != last:
+                last = p
+                print(f"\r  그리는 중 {p:3d}%  남은 시간 약 {fmt_time(job.remaining)}   ", end="", flush=True)
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        print("\n취소 중 (펜 들고 원점으로)...")
+        job.cancel()
+    job.wait(120)
+    print()
+    if job.state == "error":
+        raise RuntimeError(job.error)
+    return job.state
 
 
 # ======================= 실행 =======================
 def main():
-    ap = argparse.ArgumentParser(description="물체 인식 → 선택 → 외곽선 그리기")
+    ap = argparse.ArgumentParser(description="사진 → 선 → 펜 플로터")
     ap.add_argument("photo", nargs="?", help="사진 파일")
     ap.add_argument("--camera", type=int, help="웹캠 번호 (보통 0)")
-    ap.add_argument("--lcd", help="LCD 아두이노 포트 (예: COM4)")
-    ap.add_argument("--grbl", help="플로터 아두이노 포트 (예: COM3, /dev/cu.usbmodem1101, auto)")
+    ap.add_argument("--grbl", help="플로터 포트 (COM3, /dev/cu.usbmodem1101, auto, fake=가짜 GRBL)")
+    ap.add_argument("--fake-speed", type=float, default=1.0, help="가짜 GRBL 흉내 속도 배수")
     ap.add_argument("--pick", type=int, help="물체 번호 바로 지정 (1부터)")
     ap.add_argument("--outline-only", action="store_true", help="바깥 외곽선만 (눈·입 같은 안쪽 선 빼기)")
     ap.add_argument("--color", action="store_true", help="색 영역별 경계선으로 그리기")
@@ -769,62 +850,49 @@ def main():
         ap.error("사진 파일이나 --camera 중 하나는 필요함")
 
     os.makedirs(a.out, exist_ok=True)
-    lcd = LcdPanel(a.lcd) if a.lcd else None
-    try:
-        if lcd:
-            lcd.message("Detecting...")
-        img = load_image(a.photo, a.camera)
-        items = detect_objects(img)
-        save_detections(img, items, os.path.join(a.out, "detected.png"))
-        names = [o["name"] for o in items]
-        print(f"인식된 물체 {len(items)}개: {', '.join(names)}  (확인: {a.out}/detected.png)")
+    img = load_image(a.photo, a.camera)
+    items = detect_objects(img)
+    save_detections(img, items, os.path.join(a.out, "detected.png"))
+    names = [o["name"] for o in items]
+    print(f"인식된 물체 {len(items)}개: {', '.join(names)}  (확인: {a.out}/detected.png)")
 
-        if a.pick:
-            k = min(max(a.pick, 1), len(items)) - 1
-        elif lcd:
-            k = lcd.choose(names)
-        else:
-            k = choose_in_terminal(names)
-        obj = items[k]
-        print(f"선택: {k + 1}. {obj['name']}")
+    if a.pick:
+        k = min(max(a.pick, 1), len(items)) - 1
+    elif len(items) == 1:
+        k = 0
+    else:
+        k = choose_in_terminal(names)
+    obj = items[k]
+    print(f"선택: {k + 1}. {obj['name']}")
 
-        mode = "color" if a.color else ("outline" if a.outline_only else "detail")
-        paths = order_paths(to_mm(extract_paths(img, obj["mask"], ink=obj.get("ink"), mode=mode)))
-        if not paths:
-            raise RuntimeError("그릴 선이 없음 (물체가 너무 작거나 마스크가 비었음)")
-        gcode = make_gcode(paths)
+    mode = "color" if a.color else ("outline" if a.outline_only else "detail")
+    paths, gcode, info = build(img, obj, mode)
 
-        tag = obj["name"].replace(" ", "_")
-        gpath = os.path.join(a.out, f"{tag}.gcode")
-        with open(gpath, "w") as f:
-            f.write("\n".join(gcode) + "\n")
-        cv2.imwrite(os.path.join(a.out, f"{tag}_mask.png"), obj["mask"])
-        if mode == "color":
-            n = save_color_preview(img, obj["mask"], os.path.join(a.out, f"{tag}_colors.png"))
-            print(f"색 {n}가지로 나눔 → {tag}_colors.png")
-        save_preview(paths, os.path.join(a.out, f"{tag}_preview.png"))
-        L = path_length(paths)
-        minutes = math.ceil(L / DRAW_SPEED + len(paths) * 0.02)
-        print(f"선 {len(paths)}개, 총 {L / 1000:.2f} m, 예상 약 {minutes}분 → {gpath}")
+    tag = obj["name"].replace(" ", "_")
+    gpath = os.path.join(a.out, f"{tag}.gcode")
+    with open(gpath, "w") as f:
+        f.write("\n".join(gcode) + "\n")
+    cv2.imwrite(os.path.join(a.out, f"{tag}_mask.png"), obj["mask"])
+    if mode == "color":
+        n = save_color_preview(img, obj["mask"], os.path.join(a.out, f"{tag}_colors.png"))
+        print(f"색 {n}가지로 나눔 → {tag}_colors.png")
+    save_preview(paths, os.path.join(a.out, f"{tag}_preview.png"))
+    print(f"선 {info['lines']}개, 그리는 길이 {info['length_m']:.2f} m, 펜 든 이동 {info['pen_up_m']:.2f} m, "
+          f"예상 {fmt_time(info['seconds'])} → {gpath}")
+    print(f"  (순서 다듬기 전: 선 {info['lines_before']}개, 펜 든 이동 {info['pen_up_before_m']:.2f} m, "
+          f"예상 {fmt_time(info['seconds_before'])})")
 
-        if a.grbl:
-            a.grbl = find_port(a.grbl)
-            if lcd:
-                lcd.message(obj["name"], "Drawing 0%")
-            send_to_grbl(gcode, a.grbl,
-                         on_progress=(lambda p: lcd.message(obj["name"], f"Drawing {p}%")) if lcd else None)
-            print("그리기 완료")
-            if lcd:
-                lcd.message(obj["name"], "Done!")
-        elif lcd:
-            lcd.message(obj["name"], "G-code saved")
-    except Exception as e:
-        if lcd:
-            lcd.message("Error", str(e)[:16])
-        raise
-    finally:
-        if lcd:
-            lcd.close()
+    if a.grbl:
+        g = open_grbl(a.grbl, a.fake_speed)
+        try:
+            state = draw(gcode, g)
+            print("그리기 완료" if state == "done" else f"그리기 {state}")
+        finally:
+            if g.fake and g.fake.strokes:
+                g.fake.save_trace(os.path.join(a.out, f"{tag}_fake_trace.png"),
+                                  (CFG["paper"]["width"], CFG["paper"]["height"]))
+                print(f"가짜 GRBL 이 그린 선 → {a.out}/{tag}_fake_trace.png")
+            g.close()
 
 
 if __name__ == "__main__":
