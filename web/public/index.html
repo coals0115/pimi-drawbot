@@ -66,7 +66,8 @@
     <div class="card">
       <h2>2. 그리는 방식</h2>
       <div class="mode">
-        <label><input type="radio" name="mode" value="photo" checked> 사진 그대로 (명암을 선 밀도로, 사진에 어울림)</label>
+        <label><input type="radio" name="mode" value="auto" checked> 자동 (사진은 사진 그대로, 그림은 선으로)</label>
+        <label><input type="radio" name="mode" value="photo"> 사진 그대로 (명암을 선 밀도로, 사진에 어울림)</label>
         <label><input type="radio" name="mode" value="detail"> 안쪽 선까지 (눈, 입, 무늬)</label>
         <label><input type="radio" name="mode" value="outline"> 바깥 테두리만 (가장 빠름)</label>
         <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
@@ -103,6 +104,7 @@ let presets = [], current = null, result = null, player = null, busy = false, se
 
 function fmt(s) { s = Math.max(0, Math.round(s)); return s >= 60 ? `${Math.floor(s / 60)}분 ${String(s % 60).padStart(2, "0")}초` : `${s}초`; }
 function mode() { return document.querySelector("input[name=mode]:checked").value; }
+function presetMode(p) { const m = mode(); return m === "auto" ? (p.kind === "photo" ? "photo" : "detail") : m; }
 function setMsg(text, cls) { $("msg").textContent = text; $("dot").className = "dot " + (cls || ""); }
 
 // ---------- 프리셋 ----------
@@ -112,7 +114,7 @@ async function loadPresets() {
   presets.forEach(p => {
     const b = document.createElement("button");
     b.className = "preset"; b.dataset.id = p.id;
-    b.innerHTML = `<img src="${p.thumb}" alt=""><b>${p.name}</b><small>${KIND[p.kind] || ""} · ${fmt(p.seconds[mode()])}</small>`;
+    b.innerHTML = `<img src="${p.thumb}" alt=""><b>${p.name}</b><small>${KIND[p.kind] || ""} · ${fmt(p.seconds[presetMode(p)])}</small>`;
     b.onclick = () => choosePreset(p.id);
     $("presets").appendChild(b);
   });
@@ -120,7 +122,7 @@ async function loadPresets() {
 function refreshPresetTimes() {
   document.querySelectorAll(".preset").forEach(b => {
     const p = presets.find(x => x.id === b.dataset.id);
-    b.querySelector("small").textContent = `${KIND[p.kind] || ""} · ${fmt(p.seconds[mode()])}`;
+    b.querySelector("small").textContent = `${KIND[p.kind] || ""} · ${fmt(p.seconds[presetMode(p)])}`;
     b.classList.toggle("sel", sel && sel.type === "preset" && sel.id === p.id);
     b.disabled = busy;
   });
@@ -130,7 +132,7 @@ async function choosePreset(id) {
   const my = ++gen;
   setBusy(true); setMsg("불러오는 중...", "busy");
   try {
-    const r = await (await fetch(`presets/${id}.${mode()}.json`)).json();
+    const r = await (await fetch(`presets/${id}.${presetMode(presets.find(x => x.id === id))}.json`)).json();
     if (my === gen) show(r);
   } catch (e) { setMsg("프리셋을 불러오지 못했어요", "err"); }
   setBusy(false);

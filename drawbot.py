@@ -949,8 +949,10 @@ def detected_preview(img, mask, side=480):
 def result_json(img, obj, mode="detail", cfg=None):
     """대상 하나 → 웹 체험판·프리셋이 쓰는 결과(JSON 으로 바꿀 수 있는 dict)"""
     cfg = cfg or CFG
+    mode = resolve_mode(mode, obj)
     paths, gcode, info = build(img, obj, mode, cfg)
     return {
+        "mode": mode,
         "info": {"lines": info["lines"], "length_m": round(info["length_m"], 2),
                  "seconds": round(info["seconds"]), "kind": obj.get("kind")},
         "paper": [cfg["paper"]["width"], cfg["paper"]["height"]],
@@ -1173,10 +1175,18 @@ def join_rows(paths, gap):
     return out
 
 
+def resolve_mode(mode, obj):
+    """「자동」이면 실사 사진은 사진 그대로(명암), 그림(캐릭터·선화·일러스트)은 안쪽 선까지(선 따기)"""
+    if mode == "auto":
+        return "photo" if obj.get("kind") == "photo" else "detail"
+    return mode
+
+
 def build(img, obj, mode="detail", cfg=None):
     """대상 하나 → (mm 선 목록, G-code, 정보). 웹·명령줄이 같이 쓴다
     mode "photo" 는 대상을 떼지 않고 사진 전체를 명암으로 그린다 (사진 그대로)"""
     cfg = cfg or CFG
+    mode = resolve_mode(mode, obj)
     if mode == "photo":
         paths = tone_paths(img, cfg)
         if not paths:

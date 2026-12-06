@@ -1,7 +1,7 @@
 """
 체험판 서버 함수 (Vercel Python): 사진 → 선·시간표 JSON
 
-POST /api/process?mode=photo|detail|outline|color   (photo = 사진 그대로, 명암 지그재그)   본문 = 사진 파일 바이트 (브라우저가 1024px JPEG 로 줄여 보낸다)
+POST /api/process?mode=auto|photo|detail|outline|color   (auto = 사진이면 photo, 그림이면 detail. photo = 사진 그대로, 명암 지그재그)   본문 = 사진 파일 바이트 (브라우저가 1024px JPEG 로 줄여 보낸다)
 GET  /api/process                             살아 있는지 확인
 
 서버에는 상태가 없다. 그리기 재생(멈춤·재개·취소)은 브라우저가 시간표로 한다.
@@ -23,10 +23,10 @@ for p in (os.path.dirname(HERE), os.path.dirname(os.path.dirname(HERE))):
 import drawbot as db  # noqa: E402
 
 MAX_BODY = 4_400_000          # Vercel 요청 본문 한도 4.5MB 보다 조금 작게
-MODES = ("photo", "detail", "outline", "color")
+MODES = ("auto", "photo", "detail", "outline", "color")
 
 
-def process_bytes(data, mode="photo"):
+def process_bytes(data, mode="auto"):
     """사진 바이트 → (HTTP 코드, JSON 으로 보낼 dict)"""
     if len(data) > MAX_BODY:
         return 413, {"error": "사진이 너무 커요. 4MB 이하로 올려 주세요"}
@@ -69,7 +69,7 @@ class handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", 0))
             if n > MAX_BODY:
                 return self._send(413, {"error": "사진이 너무 커요. 4MB 이하로 올려 주세요"})
-            mode = parse_qs(urlparse(self.path).query).get("mode", ["photo"])[0]
+            mode = parse_qs(urlparse(self.path).query).get("mode", ["auto"])[0]
             code, obj = process_bytes(self.rfile.read(n), mode)
             self._send(code, obj)
         except Exception as e:                    # 서버 오류도 JSON 으로 (화면이 멈추지 않게)

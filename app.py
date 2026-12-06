@@ -39,7 +39,7 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
     "detected": None,      # 인식 결과 그림 주소
     "paths": None,         # 그릴 선 (mm) 주소 — 화면에서 직접 그림
     "gcode": None,
-    "mode": "photo",
+    "mode": "auto",
     "colors": None,
     "info": None,          # 선 개수, 길이, 예상 시간
     "paper": None,
@@ -123,7 +123,7 @@ def select(k, mode=None):
     with lock:
         if S["state"] in BUSY or not (0 <= k < len(work["items"])):
             return False
-        if mode in ("photo", "outline", "detail", "color"):
+        if mode in ("auto", "photo", "outline", "detail", "color"):
             S["mode"] = mode
         S.update(state="working", selected=k, msg="선 만드는 중...", job=None)
         S["ver"] += 1
@@ -134,7 +134,7 @@ def select(k, mode=None):
 def build_job(k):
     obj = work["items"][k]
     try:
-        mode = S["mode"]
+        mode = db.resolve_mode(S["mode"], obj)      # 자동이면 사진/그림에 맞춰
         paths, gcode, info = db.build(work["img"], obj, mode)
         tag = obj["name"].replace(" ", "_")
         with open(os.path.join(OUT, f"{tag}.gcode"), "w") as f:
@@ -511,7 +511,8 @@ PAGE = r"""<!doctype html>
       <h2>2. 그리는 방식</h2>
       <div class="items" id="items"></div>
       <div class="mode">
-        <label><input type="radio" name="mode" value="photo" checked> 사진 그대로 (명암을 선 밀도로, 사진에 어울림)</label>
+        <label><input type="radio" name="mode" value="auto" checked> 자동 (사진은 사진 그대로, 그림은 선으로)</label>
+        <label><input type="radio" name="mode" value="photo"> 사진 그대로 (명암을 선 밀도로, 사진에 어울림)</label>
         <label><input type="radio" name="mode" value="detail"> 안쪽 선까지 (눈, 입, 무늬)</label>
         <label><input type="radio" name="mode" value="outline"> 바깥 테두리만 (가장 빠름)</label>
         <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
@@ -719,7 +720,7 @@ def main():
     ap = argparse.ArgumentParser(description="Drawbot 시연용 웹 화면")
     ap.add_argument("--grbl", help="플로터 포트 (COM3, /dev/cu.usbmodem1101, auto, fake=가짜 GRBL)")
     ap.add_argument("--fake-speed", type=float, default=1.0, help="가짜 GRBL 흉내 속도 배수")
-    ap.add_argument("--mode", choices=["photo", "detail", "color", "outline"], default="photo", help="처음 고를 그리기 방식")
+    ap.add_argument("--mode", choices=["auto", "photo", "detail", "color", "outline"], default="auto", help="처음 고를 그리기 방식")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--phone", action="store_true", help="같은 와이파이의 다른 기기에서도 접속 허용")
     a = ap.parse_args()

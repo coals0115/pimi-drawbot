@@ -86,7 +86,7 @@ def test_build_web_layout(tmp_path):
 
 def test_process_photo_mode_default():
     data = open(os.path.join(ROOT, "presets", "astronaut.png"), "rb").read()
-    code, r = web.process_bytes(data)                 # 방식을 안 주면 「사진 그대로」
+    code, r = web.process_bytes(data)                 # 방식을 안 주면 자동 → 실사는 「사진 그대로」
     assert code == 200
     assert r["pen_mm"] > 0 and r["timeline"] and len(r["paths"]) > 10
 
@@ -94,3 +94,10 @@ def test_process_photo_mode_default():
 def test_process_photo_blank_is_not_black():
     code, r = web.process_bytes(png(np.full((600, 600, 3), 255, np.uint8)), "photo")
     assert code == 400 and "그릴 선" in r["error"]
+
+
+def test_auto_mode_picks_by_kind():
+    photo = open(os.path.join(ROOT, "presets", "astronaut.png"), "rb").read()
+    char = open(os.path.join(ROOT, "presets", "bear.png"), "rb").read()
+    assert web.process_bytes(photo, "auto")[1]["mode"] == "photo"      # 실사 → 사진 그대로
+    assert web.process_bytes(char, "auto")[1]["mode"] == "detail"      # 캐릭터 → 선 따기
