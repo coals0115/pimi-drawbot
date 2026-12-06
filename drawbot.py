@@ -958,6 +958,7 @@ def result_json(img, obj, mode="detail", cfg=None):
         "timeline": timeline(gcode, cfg),
         "travel_mm_s": cfg["speed"]["travel"] / 60.0,
         "detected": detected_preview(img, obj["mask"]),
+        **({"pen_mm": float(cfg["pen"].get("width_mm", 0.3) or 0.3)} if mode == "photo" else {}),
     }
 
 
@@ -985,9 +986,207 @@ def path_length(paths):
     return sum(float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum()) for p in paths)
 
 
-def build(img, obj, mode="detail", cfg=None):
-    """대상 하나 → (mm 선 목록, G-code, 정보). 웹·명령줄이 같이 쓴다"""
+# ======================= SVG (Mural 「Path Tracing」 방식) =======================
+def is_svg(data):
+    """파일 바이트가 SVG 인가 (BOM·<?xml 머리·주석이 앞에 있어도)"""
+    head = data[:2048].lstrip(b"\xef\xbb\xbf").lstrip().lower()
+    return head.startswith(b"<svg") or (head.startswith(b"<?xml") or head.startswith(b"<!--")) and b"<svg" in head
+
+
+def svg_paths(data, samples=1500):
+    """SVG 안의 선을 그대로 점 목록으로 (svgelements, MIT). 픽셀에서 선을 찾지 않으니 그린 그대로 깔끔하다.
+    변환(transform)·viewBox 를 적용하고, 선도 칠도 없는(보이지 않는) 도형은 뺀다.
+    반환: [(Nx2 배열 SVG 좌표(y 아래로), 닫힌선 여부)]"""
+    from io import BytesIO
+    from svgelements import SVG, Close, Path, Shape
+    root = SVG.parse(BytesIO(data), reify=True)
+    shapes = []
+    for el in root.elements():
+        if not isinstance(el, Shape):
+            continue
+        visible = lambda c: c is not None and str(c).lower() not in ("none", "transparent") and getattr(c, "alpha", 255) != 0
+        if not (visible(el.stroke) or visible(el.fill)):
+            continue
+        path = Path(el)
+        path.reify()
+        if len(path):
+            shapes.append(path)
+    if not shapes:
+        return []
+    boxes = np.array([sh.bbox() for sh in shapes if sh.bbox() is not None])
+    size = max(float(boxes[:, 2].max() - boxes[:, 0].min()), float(boxes[:, 3].max() - boxes[:, 1].min()), 1e-6)
+    step = size / samples                         # 그림 크기의 1/1500 간격으로 점을 찍는다
+    out = []
+    for sh in shapes:
+        for sub in sh.as_subpaths():
+            sp = Path(sub)
+            L = sp.length()
+            if not L or L < step:
+                continue
+            n = max(2, int(np.ceil(L / step)) + 1)
+            pts = sp.npoint(np.linspace(0, 1, n))
+            arr = np.array([[float(q[0]), float(q[1])] for q in pts])
+            closed = isinstance(list(sub)[-1], Close) or np.linalg.norm(arr[0] - arr[-1]) < step
+            out.append((arr, closed))
+    return out
+
+
+def result_json_svg(data, cfg=None):
+    """SVG → 웹 체험판·시연판이 쓰는 결과. 대상 분리·선 찾기를 건너뛰고 SVG 의 선을 그대로 쓴다"""
     cfg = cfg or CFG
+    raw = svg_paths(data)
+    mm = to_mm(raw, cfg)
+    if not mm:
+        raise RuntimeError("그릴 선이 없음 (SVG 안에 보이는 선이나 도형이 없음)")
+    paths = optimize(mm)
+    gcode = make_gcode(paths, cfg)
+    # 미리보기: SVG 선을 흰 바탕에
+    pts = np.vstack([p for p, _ in raw])
+    x0, y0 = pts.min(0)
+    sc = 460 / max(float((pts.max(0) - pts.min(0)).max()), 1e-6)
+    canvas = np.full((480, 480, 3), 255, np.uint8)
+    for p, closed in raw:
+        q = ((p - [x0, y0]) * sc + 10).astype(np.int32)
+        cv2.polylines(canvas, [q], closed, (30, 30, 30), 2, cv2.LINE_AA)
+    import base64
+    ok, buf = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return {
+        "info": {"lines": len(paths), "length_m": round(path_length(paths) / 1000, 2),
+                 "seconds": round(estimate_seconds(gcode, cfg)), "kind": "vector"},
+        "paper": [cfg["paper"]["width"], cfg["paper"]["height"]],
+        "paths": [[[round(float(x), 2), round(float(y), 2)] for x, y in p] for p in paths],
+        "timeline": timeline(gcode, cfg),
+        "travel_mm_s": cfg["speed"]["travel"] / 60.0,
+        "detected": "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode(),
+        "gcode": gcode,
+    }
+
+
+# ======================= 사진 그대로 (명암 지그재그) =======================
+# 테두리를 따는 대신, 사진의 밝고 어두운 정도를 펜이 종이를 덮는 양으로 바꿔 그린다 (하프톤).
+# 가로줄을 긋되 어두운 곳일수록 크게·촘촘하게 지그재그로 흔들어 많이 덮고, 밝은 곳은 곧게,
+# 곧은 줄 하나보다 밝은 곳은 몇 줄에 한 줄만 긋는다. 흰 곳은 펜을 든다.
+# Mural(nikivanov/mural, CC BY-NC) 의 Raster Zig-Zag 와 같은 원리를 직접 구현했다(코드 복사 아님).
+# Mural 은 진폭만 바꿔서 직선 한 줄보다 밝은 회색을 못 그린다(하늘이 줄무늬로 갈림). 그래서
+# 꺾는 간격과 줄 건너뛰기를 더했다. 실측 비교: vault 「펜 플로터 사진 그리기 방식 비교」.
+TONE_SPACING_X = 3.0          # 줄 간격 = 펜 굵기 × 이 값 (0.3mm 펜이면 0.9mm). 실측에서 가장 사진에 가까웠다
+TONE_SKIP_MAX = 6             # 밝은 곳: 최대 몇 줄에 한 줄까지 건너뛰나. 이보다 밝으면 흰색(펜 듦)
+TONE_SAMPLE_MM = 0.1          # 줄을 따라 어둠을 재는 간격
+
+
+def tone_darkness(img):
+    """사진 → 어둠(0 흰색 … 1 검정). 가장 밝은 1% 와 가장 어두운 1% 를 양 끝으로 늘려 대비를 맞춘다"""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    lo, hi = np.percentile(g, [1, 99])
+    if hi - lo < 32:                              # 거의 한 색(빈 종이 등): 늘리면 잡티가 검정이 되니 그대로 쓴다
+        lo, hi = 0.0, 255.0
+    d = 1.0 - np.clip((g.astype(np.float64) - lo) / max(float(hi - lo), 1.0), 0.0, 1.0)
+    # 실측(0.3mm 펜, 덮는 비율을 그려서 잼): 어둠 0.5 까지는 덮는 비율이 어둠과 거의 같고, 그 위는 지그재그끼리
+    # 겹쳐 덜 늘어 0.85 쯤에서 다 찬다. 그래서 0.5 위를 0.85 에서 1 이 되게 늘린다
+    return np.where(d < 0.5, d, np.minimum(1.0, 0.5 + (d - 0.5) * (0.5 / 0.35)))
+
+
+def tone_paths(img, cfg=None):
+    """사진 전체를 종이 여백 안에 꽉 차게 (비율 유지) 명암 지그재그로. 반환: mm 선 목록 (기계 좌표, y 위로)"""
+    cfg = cfg or CFG
+    pen = float(cfg["pen"].get("width_mm", 0.3) or 0.3)
+    spacing = pen * TONE_SPACING_X
+    # 꺾는 간격 상한을 줄 간격으로 묶어 무늬를 고르게 한다 (2mm 까지 벌리면 중간 밝기가 들쭉날쭉한 선이 됐다)
+    # 진폭 상한 = 줄 간격의 절반 → 가장 어두운 곳에서 이웃 줄과 맞닿아 검정이 된다 (Mural 과 같은 기준)
+    a_max, s_min, s_max = spacing * 0.5, pen, spacing
+    base = pen / spacing                          # 곧은 줄 하나가 덮는 비율
+    pw, ph, margin = cfg["paper"]["width"], cfg["paper"]["height"], cfg["paper"]["margin"]
+    dark = tone_darkness(img)
+    h, w = dark.shape
+    area_w, area_h = pw - 2 * margin, ph - 2 * margin
+    s = min(area_w / w, area_h / h)               # mm per px
+    W, H = w * s, h * s
+    ox, oy = margin + (area_w - W) / 2, margin + (area_h - H) / 2
+    dark = cv2.GaussianBlur(dark, (0, 0), max(pen / s, 0.5))      # 펜 굵기보다 작은 무늬는 못 그린다
+    sat = np.pad(dark, ((1, 0), (1, 0))).cumsum(0).cumsum(1)       # 사각형 평균을 빠르게
+    xs = np.arange(0, W + 1e-9, TONE_SAMPLE_MM)
+    r = spacing / 2                               # 펜이 덮는 띠(줄 간격) 안의 평균 어둠
+
+    def row_dark(y):
+        x0 = np.clip(((xs - r) / s).astype(int), 0, w - 1); x1 = np.clip(((xs + r) / s).astype(int) + 1, 1, w)
+        y0 = min(max(int((y - r) / s), 0), h - 1); y1 = min(max(int((y + r) / s) + 1, y0 + 1), h)
+        x1 = np.maximum(x1, x0 + 1)
+        tot = sat[y1, x1] - sat[y0, x1] - sat[y1, x0] + sat[y0, x0]
+        return tot / ((x1 - x0) * (y1 - y0))
+
+    paths, cur = [], []
+
+    def cut():
+        nonlocal cur
+        if len(cur) > 1:
+            p = np.array(cur)
+            # 곧은 구간의 가운데 점은 빼서 G-code 줄 수를 줄인다 (앞뒤 점과 y 가 같은 점)
+            keep = np.ones(len(p), bool)
+            keep[1:-1] = ~((p[1:-1, 1] == p[:-2, 1]) & (p[1:-1, 1] == p[2:, 1]))
+            paths.append(p[keep])
+        cur = []
+
+    for i, y in enumerate(np.arange(spacing / 2, H, spacing)):
+        d_row = cv2.GaussianBlur(row_dark(y).reshape(1, -1), (0, 0), sigmaX=spacing / TONE_SAMPLE_MM / 2).ravel()
+        fwd = i % 2 == 0                          # 줄마다 방향을 바꿔 펜 든 이동을 줄인다
+        x, sgn = (0.0, 1) if fwd else (W, 1)
+        while 0.0 <= x <= W:
+            d = float(np.interp(x, xs, d_row))
+            if d < base:                          # 곧은 줄보다 밝음: q = d/base 만큼의 줄만 긋는다
+                q = d / base                      # 줄 번호 i 에서 floor 가 바뀌는 줄만 → 평균 q 비율 (반올림 계단 없음)
+                draw = d >= base / TONE_SKIP_MAX * 0.6 and np.floor((i + 1) * q) != np.floor(i * q)
+                if draw:
+                    cur.append((x, y))
+                else:
+                    cut()
+                step = 0.5
+            else:
+                slope = np.sqrt(max((d / base) ** 2 - 1.0, 0.0))     # 덮는 양 = 곧은 줄 × √(1+기울기²)
+                if slope < 1e-3:
+                    step, amp = s_max, 0.0
+                else:
+                    step = min(max(2 * a_max / slope, s_min), s_max)
+                    amp = min(slope * step / 2, a_max)
+                cur.append((x, y + sgn * amp))
+                sgn = -sgn
+            x += step if fwd else -step
+        cut()
+    out = []
+    for p in paths:
+        mm = np.empty_like(p)
+        mm[:, 0] = ox + p[:, 0]
+        mm[:, 1] = oy + (H - p[:, 1])             # 사진 y 는 아래로, 기계 y 는 위로
+        out.append(mm)
+    return join_rows(out, 2 * spacing)
+
+
+def join_rows(paths, gap):
+    """끝점과 다음 줄 시작점이 gap 안이면 펜을 들지 않고 잇는다 (줄을 번갈아 그리니 대개 바로 옆이다)"""
+    if not paths:
+        return []
+    out = [paths[0]]
+    for p in paths[1:]:
+        if np.linalg.norm(p[0] - out[-1][-1]) <= gap:
+            out[-1] = np.vstack([out[-1], p])
+        else:
+            out.append(p)
+    return out
+
+
+def build(img, obj, mode="detail", cfg=None):
+    """대상 하나 → (mm 선 목록, G-code, 정보). 웹·명령줄이 같이 쓴다
+    mode "photo" 는 대상을 떼지 않고 사진 전체를 명암으로 그린다 (사진 그대로)"""
+    cfg = cfg or CFG
+    if mode == "photo":
+        paths = tone_paths(img, cfg)
+        if not paths:
+            raise RuntimeError("그릴 선이 없음 (사진이 거의 흰색)")
+        gcode = make_gcode(paths, cfg)
+        sec = estimate_seconds(gcode, cfg)
+        info = {"lines": len(paths), "length_m": path_length(paths) / 1000,
+                "pen_up_m": pen_up_length(paths) / 1000, "seconds": sec,
+                "lines_before": len(paths), "pen_up_before_m": pen_up_length(paths) / 1000, "seconds_before": sec}
+        return paths, gcode, info
     raw = extract_paths(img, obj["mask"], ink=obj.get("ink"), mode=mode, kind=obj.get("kind"))
     mm = to_mm(raw, cfg)
     if obj.get("kind") == "photo":           # 실사: 짧은 선은 대부분 털·옷감 잡선이라 길이로 버린다

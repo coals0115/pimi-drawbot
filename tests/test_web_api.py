@@ -82,3 +82,15 @@ def test_build_web_layout(tmp_path):
     assert not any(p.startswith("tests/") for p in have)
     total = sum(os.path.getsize(os.path.join(out, p)) for p in have)
     assert total < 300 * 1024 * 1024
+
+
+def test_process_photo_mode_default():
+    data = open(os.path.join(ROOT, "presets", "astronaut.png"), "rb").read()
+    code, r = web.process_bytes(data)                 # 방식을 안 주면 「사진 그대로」
+    assert code == 200
+    assert r["pen_mm"] > 0 and r["timeline"] and len(r["paths"]) > 10
+
+
+def test_process_photo_blank_is_not_black():
+    code, r = web.process_bytes(png(np.full((600, 600, 3), 255, np.uint8)), "photo")
+    assert code == 400 and "그릴 선" in r["error"]

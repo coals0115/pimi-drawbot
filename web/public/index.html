@@ -66,7 +66,8 @@
     <div class="card">
       <h2>2. 그리는 방식</h2>
       <div class="mode">
-        <label><input type="radio" name="mode" value="detail" checked> 안쪽 선까지 (눈, 입, 무늬)</label>
+        <label><input type="radio" name="mode" value="photo" checked> 사진 그대로 (명암을 선 밀도로, 사진에 어울림)</label>
+        <label><input type="radio" name="mode" value="detail"> 안쪽 선까지 (눈, 입, 무늬)</label>
         <label><input type="radio" name="mode" value="outline"> 바깥 테두리만 (가장 빠름)</label>
         <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
       </div>
@@ -227,17 +228,41 @@ function sizeCanvas() {
   cv.style.width = W + "px"; cv.style.height = H + "px"; cv.width = W * dpr; cv.height = H * dpr;
   ctx.setTransform(dpr * W / paper[0], 0, 0, -dpr * H / paper[1], 0, dpr * H);
 }
+let base = null, baseKey = "";
+function penWidth(k) { return result && result.pen_mm ? Math.max(result.pen_mm, 0.5 * k) : 1.6 * k; }
+function strokePaths(c, k, color) {
+  c.lineJoin = c.lineCap = "round"; c.lineWidth = penWidth(k); c.strokeStyle = color; c.beginPath();
+  for (const p of result.paths) { c.moveTo(p[0][0], p[0][1]); for (const q of p) c.lineTo(q[0], q[1]); }
+  c.stroke();
+}
+// 바탕(아직 안 그린 선)은 선이 수만 개라 매 프레임 다시 그리면 느리다. 결과·크기가 바뀔 때만 따로 그려 둔다
+function baseLayer(k) {
+  const key = (result ? result.paths.length + ":" + result.timeline.length : "") + "|" + cv.width + "x" + cv.height;
+  if (base && key === baseKey) return base;
+  base = document.createElement("canvas"); base.width = cv.width; base.height = cv.height;
+  const c = base.getContext("2d"); c.setTransform(ctx.getTransform());
+  strokePaths(c, k, "#cfd3da"); baseKey = key;
+  return base;
+}
 function draw() {
   ctx.clearRect(0, 0, paper[0], paper[1]);
   if (!result) return;
   const k = paper[0] / cv.clientWidth;
   ctx.lineJoin = ctx.lineCap = "round";
   const s = player ? player.state(performance.now()) : null;
-  ctx.lineWidth = 1.6 * k; ctx.strokeStyle = s ? "#cfd3da" : "#222";
-  for (const p of result.paths) { ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]); for (const q of p) ctx.lineTo(q[0], q[1]); ctx.stroke(); }
-  if (!s) return;
-  ctx.strokeStyle = "#111"; ctx.lineWidth = 1.8 * k; ctx.beginPath();
-  for (const [a, b] of player.drawnSegments(s.t)) { ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+  if (!s) { strokePaths(ctx, k, "#222"); return; }
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(baseLayer(k), 0, 0); ctx.restore();
+  // 지금까지 펜을 내리고 지나간 곳 (player.drawnSegments 와 같은 규칙, 배열을 만들지 않고 바로 그린다)
+  ctx.strokeStyle = "#111"; ctx.lineWidth = penWidth(k) * 1.1; ctx.beginPath();
+  const tl = player.tl, t = s.t;
+  for (let i = 1; i < tl.length; i++) {
+    const a = tl[i - 1], b = tl[i];
+    if (a[0] >= t) break;
+    if (!(a[3] && b[3]) || (a[1] === b[1] && a[2] === b[2])) continue;
+    ctx.moveTo(a[1], a[2]);
+    if (b[0] <= t) ctx.lineTo(b[1], b[2]);
+    else { const f = (t - a[0]) / (b[0] - a[0]); ctx.lineTo(a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f); }
+  }
   ctx.stroke();
   ctx.beginPath(); ctx.arc(s.x, s.y, 6 * k, 0, 7);
   if (s.pen) { ctx.fillStyle = "#e5484d"; ctx.fill(); } else { ctx.lineWidth = 2 * k; ctx.strokeStyle = "#e5484d"; ctx.stroke(); }
@@ -258,6 +283,6 @@ function frame() {
 }
 window.addEventListener("resize", () => { sizeCanvas(); draw(); });
 sizeCanvas();
-loadPresets().then(() => choosePreset("bear"));
+loadPresets().then(() => choosePreset("astronaut"));
 requestAnimationFrame(frame);
 </script></body></html>

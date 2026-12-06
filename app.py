@@ -39,7 +39,7 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
     "detected": None,      # 인식 결과 그림 주소
     "paths": None,         # 그릴 선 (mm) 주소 — 화면에서 직접 그림
     "gcode": None,
-    "mode": "detail",
+    "mode": "photo",
     "colors": None,
     "info": None,          # 선 개수, 길이, 예상 시간
     "paper": None,
@@ -123,7 +123,7 @@ def select(k, mode=None):
     with lock:
         if S["state"] in BUSY or not (0 <= k < len(work["items"])):
             return False
-        if mode in ("outline", "detail", "color"):
+        if mode in ("photo", "outline", "detail", "color"):
             S["mode"] = mode
         S.update(state="working", selected=k, msg="선 만드는 중...", job=None)
         S["ver"] += 1
@@ -154,7 +154,8 @@ def build_job(k):
         update(state="ready", paths=f"/out/{tag}_paths.json?v={v}", gcode=f"/out/{tag}.gcode", colors=colors,
                info={"lines": info["lines"], "length_m": round(info["length_m"], 2),
                      "seconds": round(info["seconds"]), "seconds_before": round(info["seconds_before"]),
-                     "kind": obj.get("kind")},
+                     "kind": obj.get("kind"),
+                     **({"pen_mm": float(cfg["pen"].get("width_mm", 0.3) or 0.3)} if mode == "photo" else {})},
                paper=[cfg["paper"]["width"], cfg["paper"]["height"]],
                msg=f"준비됐어요. 예상 {db.fmt_time(info['seconds'])}"
                    + ("" if G["grbl"] else " (플로터 연결 안 됨: G-code 파일만 받을 수 있어요)"))
@@ -510,7 +511,8 @@ PAGE = r"""<!doctype html>
       <h2>2. 그리는 방식</h2>
       <div class="items" id="items"></div>
       <div class="mode">
-        <label><input type="radio" name="mode" value="detail" checked> 안쪽 선까지 (눈, 입, 무늬)</label>
+        <label><input type="radio" name="mode" value="photo" checked> 사진 그대로 (명암을 선 밀도로, 사진에 어울림)</label>
+        <label><input type="radio" name="mode" value="detail"> 안쪽 선까지 (눈, 입, 무늬)</label>
         <label><input type="radio" name="mode" value="outline"> 바깥 테두리만 (가장 빠름)</label>
         <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
       </div>
@@ -616,10 +618,11 @@ function drawPaper() {
   ctx.lineJoin = ctx.lineCap = 'round';
   const job = S && S.job, active = job && ['drawing','paused','cancelling','done','cancelled','error'].includes(S.state);
   const cur = active ? (S.state === 'done' ? paths.length : job.path) : -1;
-  ctx.lineWidth = 1.6 * k; ctx.strokeStyle = active ? '#cfd3da' : '#222';
+  const pw = S.info && S.info.pen_mm ? Math.max(S.info.pen_mm, 0.5 * k) : 1.6 * k;   // 사진 그대로: 펜 굵기대로
+  ctx.lineWidth = pw; ctx.strokeStyle = active ? '#cfd3da' : '#222';
   paths.forEach((p, i) => { if (!active || i >= cur) stroke(p); });
   if (active) {
-    ctx.strokeStyle = '#111'; ctx.lineWidth = 1.8 * k;
+    ctx.strokeStyle = '#111'; ctx.lineWidth = pw * 1.1;
     paths.forEach((p, i) => { if (i < cur) stroke(p); });
     if (cur >= 0 && cur < paths.length && job.pos && S.machine.pen_down) stroke(paths[cur], nearestVertex(paths[cur], job.pos) + 1);
   }
@@ -716,7 +719,7 @@ def main():
     ap = argparse.ArgumentParser(description="Drawbot 시연용 웹 화면")
     ap.add_argument("--grbl", help="플로터 포트 (COM3, /dev/cu.usbmodem1101, auto, fake=가짜 GRBL)")
     ap.add_argument("--fake-speed", type=float, default=1.0, help="가짜 GRBL 흉내 속도 배수")
-    ap.add_argument("--mode", choices=["detail", "color", "outline"], default="detail", help="처음 고를 그리기 방식")
+    ap.add_argument("--mode", choices=["photo", "detail", "color", "outline"], default="photo", help="처음 고를 그리기 방식")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--phone", action="store_true", help="같은 와이파이의 다른 기기에서도 접속 허용")
     a = ap.parse_args()

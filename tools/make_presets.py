@@ -1,7 +1,7 @@
 """
 프리셋 6장을 미리 처리해 체험판에 넣는다 → web/public/presets/
 
-  <id>.<mode>.json   처리 결과(선·시간표). mode = detail / outline / color
+  <id>.<mode>.json   처리 결과(선·시간표). mode = photo(사진 그대로) / detail / outline / color
   <id>.jpg           카드용 작은 그림
   index.json         카드 목록 (이름, 갈래, 방식별 예상 시간)
 
@@ -21,7 +21,7 @@ import drawbot as db  # noqa: E402
 
 SRC = os.path.join(ROOT, "presets")
 OUT = os.path.join(ROOT, "web", "public", "presets")
-MODES = ("detail", "outline", "color")
+MODES = ("photo", "detail", "outline", "color")
 
 
 def main():

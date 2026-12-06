@@ -5,3 +5,4 @@ pyserial
 pillow
 onnxruntime
 pytest
+svgelements
