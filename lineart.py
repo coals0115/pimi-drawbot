@@ -48,7 +48,11 @@ def model_path(style):
 def _session(style):
     if style not in _sessions:
         import onnxruntime as ort
-        _sessions[style] = ort.InferenceSession(model_path(style), providers=["CPUExecutionProvider"])
+        so = ort.SessionOptions()                      # 메모리를 아끼는 설정 (웹 서버 2GB 안에서 돌게)
+        so.enable_cpu_mem_arena = False
+        so.enable_mem_pattern = False
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+        _sessions[style] = ort.InferenceSession(model_path(style), so, providers=["CPUExecutionProvider"])
     return _sessions[style]
 
 

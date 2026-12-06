@@ -59,7 +59,7 @@
       <div class="presets" id="presets"></div>
       <label class="drop" id="drop">
         <input type="file" id="file" accept="image/*" hidden>
-        <b>내 그림 올리기</b> 또는 끌어다 놓기<br><small>처리에 20-40초쯤 걸려요</small>
+        <b>내 그림 올리기</b> 또는 끌어다 놓기<br><small>처리에 10-20초쯤 걸려요</small>
       </label>
       <img id="det" class="hide" alt="찾은 대상">
     </div>
@@ -153,13 +153,15 @@ async function upload(file) {
   const my = ++gen;
   setBusy(true);
   const t0 = performance.now();
-  const timer = setInterval(() => setMsg(`그림 처리 중... ${Math.round((performance.now() - t0) / 1000)}초 (보통 20-40초)`, "busy"), 500);
+  const timer = setInterval(() => setMsg(`그림 처리 중... ${Math.round((performance.now() - t0) / 1000)}초 (보통 10-20초)`, "busy"), 500);
   try {
     let blob;
     try { blob = await shrink(file); } catch (e) { throw new Error("사진 파일을 읽지 못했어요 (jpg, png 등)"); }
     const ctrl = new AbortController();
     const kill = setTimeout(() => ctrl.abort(), 310000);
-    const r = await fetch(`api/process?mode=${mode()}`, { method: "POST", body: blob, signal: ctrl.signal });
+    // 형식을 꼭 밝힌다: 없으면 Vercel 이 폼 데이터로 읽다가 BAD_REQUEST 를 낼 수 있다
+    const r = await fetch(`api/process?mode=${mode()}`, { method: "POST", body: blob, signal: ctrl.signal,
+                                                          headers: { "Content-Type": "image/jpeg" } });
     clearTimeout(kill);
     let j = {};
     try { j = await r.json(); } catch (e) {}

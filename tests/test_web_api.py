@@ -74,7 +74,7 @@ def test_build_web_layout(tmp_path):
     have = {os.path.relpath(os.path.join(d, f), out) for d, _, fs in os.walk(out) for f in fs}
     for need in ["api/process.py", "public/index.html", "public/player.js", "public/presets/index.json",
                  "requirements.txt", "vercel.json", ".python-version", "drawbot.py", "motion.py", "machine.py",
-                 "lineart.py", "segment.py", "models/birefnet_lite_fp16.onnx",
+                 "lineart.py", "segment.py", "models/u2net.onnx",
                  "models/opensketch_style_512x512.onnx"]:
         assert need in have, need
     for banned in ["app.py", "fakegrbl.py", "grbl.py", "setup_grbl.py"]:

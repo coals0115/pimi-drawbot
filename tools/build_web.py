@@ -28,9 +28,16 @@ def ensure_models():
 
 def build(out=None):
     out = out or os.path.join(ROOT, ".web-build")
+    keep = {".vercel", ".env.local", ".gitignore"}          # vercel link 정보는 남긴다
     if os.path.isdir(out):
-        shutil.rmtree(out)                      # 이 스크립트가 만든 빌드 폴더만 지운다
-    os.makedirs(os.path.join(out, "models"))
+        for name in os.listdir(out):                         # 이 스크립트가 만든 것만 지운다
+            if name in keep:
+                continue
+            p = os.path.join(out, name)
+            shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+    os.makedirs(os.path.join(out, "models"), exist_ok=True)
+    with open(os.path.join(out, ".vercelignore"), "w") as f:  # 토큰 파일·링크 정보는 올리지 않는다
+        f.write(".env*\n.vercel\n")
     shutil.copytree(os.path.join(ROOT, "web", "api"), os.path.join(out, "api"),
                     ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(os.path.join(ROOT, "web", "public"), os.path.join(out, "public"))
