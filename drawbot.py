@@ -106,6 +106,11 @@ def detect_objects(img):
     DETECT 설정에 따라
       "foreground"(기본): 종류를 안 따지고 눈에 띄는 대상을 통째로 1개 (segment.py, 맥·윈도 공통)
       "yolo"          : 예전 방식. YOLO 80종 이름으로 여러 개 (사진 속 물체를 종류로 골라야 할 때)"""
+    # 빈 종이·단색(모든 픽셀 색 차이가 12 미만): 그릴 게 없다. 배경 제거 모델이 헛것을 잡지 않게 미리 거른다
+    if int(np.ptp(img.reshape(-1, 3), axis=0).max()) < 12:
+        h, w = img.shape[:2]
+        return [{"name": "object", "conf": 0.0, "mask": np.zeros((h, w), np.uint8), "ink": None,
+                 "kind": "empty", "box": (0, 0, 0, 0)}]
     if DETECT == "foreground":
         return [foreground_object(img)]
     return detect_objects_yolo(img)
