@@ -1,0 +1,6 @@
+__pycache__/
+.venv/
+out/
+*.pt
+*.onnx
+capture.jpg
