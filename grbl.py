@@ -130,6 +130,7 @@ class Grbl:
                 st["wco"] = nums
             elif k == "FS" and nums:
                 st["feed"] = nums[0]
+                st["spindle"] = nums[1] if len(nums) > 1 else 0.0
         # 위키: WPos = MPos − WCO
         if st["mpos"] is not None:
             st["wpos"] = [m - w for m, w in zip(st["mpos"], st["wco"])]

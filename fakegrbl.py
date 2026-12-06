@@ -102,7 +102,8 @@ class FakeGrbl:
 
     def status_line(self):
         with self.lock:
-            fs = f"{self.v * 60:.0f},{self.spindle[1] if self.spindle[0] else 0:.0f}"
+            on = self.spindle[0] and not self.spindle_stopped
+            fs = f"{self.v * 60:.0f},{self.spindle[1] if on else 0:.0f}"
             mask = int(self.settings[10])
             if mask & 1:
                 pos = "MPos:" + ",".join(f"{v:.3f}" for v in self.mpos)

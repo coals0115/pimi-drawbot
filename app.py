@@ -1,16 +1,16 @@
 """
-로컬 웹페이지로 사진 올리기 → 물체 인식 → (웹 또는 LCD 에서) 선택 → 외곽선 그리기
+시연용 웹 화면 — 사진 올리기 → 그릴 대상·방식 고르기 → 미리보기·예상 시간 → 그리기(멈춤·재개·취소)
 
-설치는 drawbot.py 와 같음 (추가 패키지 없음, 파이썬 기본 웹서버 사용)
+파이썬 기본 웹서버만 쓴다 (추가 설치 없음).
 
 실행
-  python app.py                              # 웹페이지만 (G-code 만 만들기)
-  python app.py --grbl auto                  # 플로터 연결 (포트 자동으로 찾기, 맥·윈도 공통)
-  python app.py --grbl COM3                  # 포트 직접 지정 (맥은 /dev/cu.usbmodem…)
-  python app.py --lcd COM4 --grbl COM3       # LCD 메뉴 아두이노도 쓸 때 (선택)
-  python app.py --phone                      # 같은 와이파이의 핸드폰에서도 접속 가능
+  python app.py                         # 웹 화면만 (G-code 파일까지 만들기)
+  python app.py --grbl auto             # 플로터 연결 (포트 자동으로 찾기, 맥·윈도 공통)
+  python app.py --grbl COM3             # 포트 직접 지정 (맥은 /dev/cu.usbmodem…)
+  python app.py --grbl fake             # 가짜 GRBL 로 시연 연습 (기계 없이)
+  python app.py --grbl fake --fake-speed 10   # 가짜를 10배 빠르게
 
-그다음 브라우저에서 http://localhost:8000 열기
+그다음 브라우저에서 http://localhost:8000
 """
 import argparse
 import json
@@ -22,33 +22,33 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-import cv2
-import numpy as np
-
 import drawbot as db
+import grbl as grbl_mod
+import machine
 
-OUT = "out"
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")   # 어디서 실행해도 같은 곳
 MAX_UPLOAD = 25 * 1024 * 1024
+BUSY = ("detecting", "working", "drawing", "paused", "cancelling")
 
 lock = threading.Lock()
-S = {                      # 지금 상태 (웹페이지가 0.7초마다 물어봄)
-    "state": "idle",       # idle / detecting / detected / working / drawing / done / error
-    "msg": "사진을 올려주세요",
-    "progress": 0,
-    "items": [],           # [{"name", "conf"}]
+S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어봄)
+    "state": "idle",       # idle / detecting / detected / working / ready / drawing / paused / cancelling / done / cancelled / error
+    "msg": "사진을 올려 주세요",
+    "items": [],
     "selected": None,
     "detected": None,      # 인식 결과 그림 주소
-    "preview": None,       # 그릴 모양 미리보기 주소
+    "paths": None,         # 그릴 선 (mm) 주소 — 화면에서 직접 그림
     "gcode": None,
-    "mode": "detail",      # outline(바깥만) / detail(안쪽 선까지) / color(색 영역별)
-    "colors": None,        # 색 영역 모드에서 나눈 모양 그림 주소
-    "lcd": False,
-    "grbl": False,
+    "mode": "detail",
+    "colors": None,
+    "info": None,          # 선 개수, 길이, 예상 시간
+    "paper": None,
+    "machine": {"port": None, "connected": False, "state": "", "pos": None, "pen_down": False, "fake": False},
+    "job": None,           # 그리는 중 정보
     "ver": 0,
 }
-work = {"img": None, "items": []}   # 그림·마스크 (웹으로는 안 보냄)
-lcd = None
-grbl_port = None
+work = {"img": None, "items": [], "gcode": None, "path_of_line": None}
+G = {"grbl": None, "job": None, "port_arg": None, "fake_speed": 1.0}
 
 
 def update(**kw):
@@ -57,127 +57,201 @@ def update(**kw):
         S["ver"] += 1
 
 
-def lcd_msg(top, bottom=""):
-    if lcd:
-        try:
-            lcd.message(top, bottom)
-        except Exception as e:
-            print("LCD 전송 실패:", e)
-
-
-# ---------------- 1. 사진 받기 + 인식 ----------------
+# ---------------- 1. 사진 받기 + 대상 찾기 ----------------
 def handle_upload(data):
     with lock:
-        if S["state"] in ("detecting", "working", "drawing"):
-            return 409, {"error": "지금 처리 중이에요. 끝나고 다시 올려주세요."}
+        if S["state"] in BUSY:
+            return 409, {"error": "지금 처리 중이에요. 끝나고 다시 올려 주세요."}
     img = db.decode_image(data)
     if img is None:
         return 400, {"error": "사진 파일을 읽지 못했어요 (jpg, png 등)"}
-    return process(db.fit_size(img))
-
-
-def process(img):
-    """올린 사진 처리: 물체 인식 → 목록 띄우기"""
-    update(state="detecting", msg="물체 인식 중...", items=[],
-           selected=None, detected=None, preview=None, gcode=None, colors=None, progress=0)
-    lcd_msg("Detecting...")
+    img = db.fit_size(img)
+    update(state="detecting", msg="그릴 대상 찾는 중...", items=[], selected=None, detected=None,
+           paths=None, gcode=None, colors=None, info=None, job=None)
     try:
         items = db.detect_objects(img)
     except Exception as e:
         traceback.print_exc()
-        update(state="error", msg=f"인식 실패: {e}")
+        update(state="error", msg=f"대상 찾기 실패: {e}")
         return 500, {"error": str(e)}
-
     db.save_detections(img, items, os.path.join(OUT, "detected.png"))
     work["img"], work["items"] = img, items
-    names = [o["name"] for o in items]
-    print(f"인식: {', '.join(names)}")
-    update(state="detected",
-           msg="그릴 물체를 고르세요" + (" (웹 또는 LCD 버튼)" if lcd else ""),
-           items=[{"name": o["name"], "conf": round(o["conf"], 2)} for o in items],
+    update(state="detected", msg="그릴 대상과 방식을 고르세요",
+           items=[{"name": o["name"], "conf": round(o["conf"], 2), "kind": o.get("kind")} for o in items],
            detected=f"/out/detected.png?v={time.time():.0f}")
-    if lcd:
-        lcd.send_list(names)
+    if len(items) == 1:                       # 하나뿐이면 바로 미리보기까지
+        select(0, S["mode"])
     return 200, {"ok": True}
 
 
-# ---------------- 2. 선택 → 외곽선 → 그리기 ----------------
-def select(k, source, mode=None):
+# ---------------- 2. 고르기 → 선 → 미리보기 ----------------
+def select(k, mode=None):
     with lock:
-        # 다 그린 뒤에도 같은 사진의 다른 물체를 고를 수 있음
-        if S["state"] not in ("detected", "done", "error") or not (0 <= k < len(work["items"])):
+        if S["state"] in BUSY or not (0 <= k < len(work["items"])):
             return False
         if mode in ("outline", "detail", "color"):
             S["mode"] = mode
-        S["state"] = "working"
-        S["selected"] = k
-        S["msg"] = f"{work['items'][k]['name']} 외곽선 만드는 중..."
+        S.update(state="working", selected=k, msg="선 만드는 중...", job=None)
         S["ver"] += 1
-    print(f"선택 ({source}): {k + 1}. {work['items'][k]['name']}")
-    threading.Thread(target=draw_job, args=(k,), daemon=True).start()
+    threading.Thread(target=build_job, args=(k,), daemon=True).start()
     return True
 
 
-def draw_job(k):
+def build_job(k):
     obj = work["items"][k]
-    name = obj["name"]
     try:
         mode = S["mode"]
-        paths = db.order_paths(db.to_mm(db.extract_paths(work["img"], obj["mask"], ink=obj.get("ink"), mode=mode)))
-        if not paths:
-            raise RuntimeError("그릴 선이 없어요 (물체가 너무 작음)")
-        gcode = db.make_gcode(paths)
-        tag = name.replace(" ", "_")
+        paths, gcode, info = db.build(work["img"], obj, mode)
+        tag = obj["name"].replace(" ", "_")
         with open(os.path.join(OUT, f"{tag}.gcode"), "w") as f:
             f.write("\n".join(gcode) + "\n")
+        with open(os.path.join(OUT, f"{tag}_paths.json"), "w") as f:
+            json.dump([[[round(x, 2), round(y, 2)] for x, y in p] for p in paths], f)
         db.save_preview(paths, os.path.join(OUT, f"{tag}_preview.png"))
-        L = db.path_length(paths)
-        info = f"선 {len(paths)}개, {L / 1000:.2f} m"
         v = f"{time.time():.0f}"
         colors = None
         if mode == "color":
             n = db.save_color_preview(work["img"], obj["mask"], os.path.join(OUT, f"{tag}_colors.png"))
             colors = f"/out/{tag}_colors.png?v={v}"
-            info += f", 색 {n}가지"
-        update(preview=f"/out/{tag}_preview.png?v={v}", gcode=f"/out/{tag}.gcode", colors=colors)
-
-        if not grbl_port:
-            update(state="done", msg=f"G-code 저장 완료 ({info}). 플로터는 연결 안 됨")
-            lcd_msg(name, "G-code saved")
-            if lcd:
-                time.sleep(1.5)
-                lcd.send_list([o["name"] for o in work["items"]])
-            return
-
-        update(state="drawing", msg=f"{name} 그리는 중 ({info})", progress=0)
-        lcd_msg(name, "Drawing 0%")
-
-        def prog(p):
-            update(progress=p)
-            lcd_msg(name, f"Drawing {p}%")
-
-        db.send_to_grbl(gcode, grbl_port, on_progress=prog)
-        update(state="done", msg=f"{name} 그리기 완료! 다른 물체를 고르거나 새 사진을 올리세요", progress=100)
-        lcd_msg(name, "Done!")
-        if lcd:
-            time.sleep(1.5)
-            lcd.send_list([o["name"] for o in work["items"]])   # LCD 에서도 다시 고를 수 있게
+            info["colors"] = n
+        work["gcode"] = gcode
+        work["path_of_line"] = path_index_of_lines(gcode)
+        cfg = db.CFG
+        update(state="ready", paths=f"/out/{tag}_paths.json?v={v}", gcode=f"/out/{tag}.gcode", colors=colors,
+               info={"lines": info["lines"], "length_m": round(info["length_m"], 2),
+                     "seconds": round(info["seconds"]), "seconds_before": round(info["seconds_before"]),
+                     "kind": obj.get("kind")},
+               paper=[cfg["paper"]["width"], cfg["paper"]["height"]],
+               msg=f"준비됐어요. 예상 {db.fmt_time(info['seconds'])}"
+                   + ("" if G["grbl"] else " (플로터 연결 안 됨: G-code 파일만 받을 수 있어요)"))
     except Exception as e:
         traceback.print_exc()
-        update(state="error", msg=f"오류: {e}")
-        lcd_msg("Error", str(e)[:16])
+        update(state="error", msg=f"선 만들기 실패: {e}")
 
 
-def lcd_listener():
+def path_index_of_lines(gcode):
+    """G-code 줄 번호 → 몇 번째 선을 그리는 중인지 (각 선은 G0 으로 시작). 화면에서 그린 부분을 칠하는 데 씀"""
+    idx, out = -1, []
+    n_paths = sum(1 for ln in gcode if ln.startswith("G0 X")) - 1      # 마지막 G0 X0 Y0 은 원점 복귀
+    for ln in gcode:
+        if ln.startswith("G0 X") and idx + 1 < n_paths:
+            idx += 1
+        out.append(idx)
+    return out
+
+
+# ---------------- 3. 그리기 ----------------
+def start_drawing():
+    with lock:
+        if S["state"] not in ("ready", "done", "cancelled") or not work["gcode"]:
+            return False, "그릴 준비가 안 됐어요"
+    g = G["grbl"]
+    if not g or not g.connected:
+        return False, "플로터가 연결돼 있지 않아요"
+    job = grbl_mod.Job(g, work["gcode"], db.CFG, on_update=lambda j: None)
+    G["job"] = job
+    update(state="drawing", msg="그리는 중", job=job_info(job))
+    job.start()
+    return True, None
+
+
+def job_info(job):
+    i = job.cursor
+    pol = work["path_of_line"] or []
+    st = G["grbl"].status if G["grbl"] else {}
+    return {
+        "state": job.state,
+        "progress": round(job.progress, 1),
+        "elapsed": round(job.elapsed()),
+        "remaining": round(job.remaining),
+        "total": round(job.total),
+        "path": pol[i] if 0 <= i < len(pol) else -1,
+        "pos": [round(v, 2) for v in st.get("wpos")[:2]] if st.get("wpos") else None,
+        "error": job.error,
+    }
+
+
+def monitor():
+    """0.25초마다 기계·작업 상태를 화면용 상태에 옮긴다"""
     while True:
-        try:
-            k = lcd.read_selection()
-        except Exception as e:
-            print("LCD 읽기 실패:", e)
-            time.sleep(1)
-            continue
-        if k is not None:
-            select(k, "LCD")
+        time.sleep(0.25)
+        g = G["grbl"]
+        m = dict(S["machine"])
+        if g:
+            st = g.status
+            pen = db.CFG["pen"]
+            if pen["mode"] == "z":
+                down = bool(st.get("wpos")) and st["wpos"][2] < pen["z_up"] / 2
+            else:
+                down = (st.get("spindle") or 0) > 0
+            m.update(connected=g.connected, state=st.get("state", ""),
+                     pos=[round(v, 1) for v in st["wpos"][:2]] if st.get("wpos") else None,
+                     pen_down=down, alarm=g.alarm)
+        kw = {"machine": m}
+        job = G["job"]
+        if job and S["state"] in ("drawing", "paused", "cancelling"):
+            kw["job"] = job_info(job)
+            if job.state == "done":
+                kw.update(state="done", msg=f"다 그렸어요! ({db.fmt_time(job.elapsed())})")
+            elif job.state == "cancelled":
+                kw.update(state="cancelled", msg="취소했어요. 펜을 들고 원점으로 돌아왔어요")
+            elif job.state == "error":
+                kw.update(state="error", msg=f"그리기 중단: {job.error}")
+            elif job.state == "paused":
+                kw.update(state="paused", msg="멈춤 (펜을 들고 기다리는 중)" if db.CFG["pen"]["mode"] == "servo"
+                          and db.CFG["pen"]["pause_lifts_pen"] else "멈춤")
+            elif job.state == "cancelling":
+                kw.update(state="cancelling", msg="취소 중... 펜을 들고 원점으로 가요")
+            elif job.state == "running":
+                kw.update(state="drawing", msg="그리는 중")
+        with lock:
+            changed = any(S.get(k) != v for k, v in kw.items())
+        if changed:
+            update(**kw)
+
+
+def control(action):
+    job = G["job"]
+    if action in ("pause", "resume", "cancel"):
+        if not job:
+            return False
+        return {"pause": job.pause, "resume": job.resume, "cancel": job.cancel}[action]()
+    g = G["grbl"]
+    if not g or S["state"] in BUSY:
+        return False
+    try:
+        if action == "pen_up":
+            for ln in machine.pen_up_lines(db.CFG):
+                g.command(ln)
+        elif action == "pen_down":
+            for ln in machine.pen_down_lines(db.CFG):
+                g.command(ln)
+        elif action == "home":
+            for ln in machine.pen_up_lines(db.CFG) + ["G90", "G0 X0 Y0"]:
+                g.command(ln)
+        elif action == "unlock":
+            g.unlock()
+        else:
+            return False
+    except Exception as e:
+        update(msg=f"명령 실패: {e}")
+        return False
+    return True
+
+
+def connect_machine():
+    arg = G["port_arg"]
+    if not arg:
+        return
+    try:
+        g = db.open_grbl(arg, G["fake_speed"])
+        G["grbl"] = g
+        m = dict(S["machine"], port=g.port, connected=True, fake=bool(g.fake))
+        update(machine=m)
+        print(f"플로터 연결됨: {g.port}")
+    except (Exception, SystemExit) as e:
+        print(f"플로터 연결 실패: {e}")
+        update(machine=dict(S["machine"], connected=False, error=str(e)))
 
 
 # ---------------- 웹서버 ----------------
@@ -210,8 +284,10 @@ class Handler(BaseHTTPRequestHandler):
             fp = os.path.join(OUT, name)
             if not os.path.isfile(fp):
                 return self.send_error(404)
-            ctype = "image/png" if name.endswith(".png") else "text/plain; charset=utf-8"
-            data = open(fp, "rb").read()
+            ctype = {"png": "image/png", "json": "application/json"}.get(name.rsplit(".", 1)[-1],
+                                                                          "text/plain; charset=utf-8")
+            with open(fp, "rb") as f:
+                data = f.read()
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
@@ -230,23 +306,34 @@ class Handler(BaseHTTPRequestHandler):
         data = self.rfile.read(n)
         if path == "/api/upload":
             code, obj = handle_upload(data)
-            self.send_json(code, obj)
-        elif path == "/api/select":
+            return self.send_json(code, obj)
+        try:
+            req = json.loads(data) if data else {}
+        except ValueError:
+            return self.send_json(400, {"error": "요청이 이상해요"})
+        if path == "/api/select":
             try:
-                req = json.loads(data)
-                k = int(req["index"])
-            except Exception:
+                ok = select(int(req["index"]), req.get("mode"))
+            except (KeyError, ValueError):
                 return self.send_json(400, {"error": "번호가 이상해요"})
-            ok = select(k, "웹", req.get("mode"))
             self.send_json(200 if ok else 409, {"ok": ok})
+        elif path == "/api/start":
+            ok, err = start_drawing()
+            self.send_json(200 if ok else 409, {"ok": ok, "error": err})
+        elif path == "/api/control":
+            ok = control(req.get("action"))
+            self.send_json(200 if ok else 409, {"ok": ok})
+        elif path == "/api/connect":
+            if not G["grbl"]:
+                connect_machine()
+            self.send_json(200, {"ok": bool(G["grbl"])})
         elif path == "/api/reset":
             with lock:
-                busy = S["state"] in ("detecting", "working", "drawing")
+                busy = S["state"] in BUSY
             if not busy:
-                work["img"], work["items"] = None, []
-                update(state="idle", msg="사진을 올려주세요", items=[], selected=None,
-                       detected=None, preview=None, gcode=None, colors=None, progress=0)
-                lcd_msg("Drawbot", "Upload a photo")
+                work.update(img=None, items=[], gcode=None, path_of_line=None)
+                update(state="idle", msg="사진을 올려 주세요", items=[], selected=None, detected=None,
+                       paths=None, gcode=None, colors=None, info=None, job=None)
             self.send_json(200, {"ok": not busy})
         else:
             self.send_error(404)
@@ -257,87 +344,110 @@ PAGE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Drawbot</title>
 <style>
-  :root { --ink:#1d1d1f; --mute:#6e6e73; --line:#e2e2e6; --accent:#2f6fde; --bg:#f6f6f8; }
+  :root { --ink:#1d1d1f; --mute:#6e6e73; --line:#e2e2e6; --accent:#2f6fde; --bg:#f4f4f6; --done:#111; --todo:#cfd3da; --pen:#e5484d; }
   * { box-sizing:border-box; }
-  body { margin:0; font-family:system-ui,-apple-system,"Malgun Gothic",sans-serif; color:var(--ink); background:var(--bg); }
-  main { max-width:900px; margin:0 auto; padding:24px 16px 48px; }
-  h1 { font-size:22px; margin:0 0 4px; }
-  .sub { color:var(--mute); font-size:14px; margin:0 0 20px; }
+  body { margin:0; font-family:system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:1200px; margin:0 auto; padding:20px 16px 40px; display:grid; grid-template-columns:minmax(300px,380px) 1fr; gap:16px; align-items:start; }
+  @media (max-width:860px) { main { grid-template-columns:1fr; } }
+  header { grid-column:1/-1; display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; }
+  h1 { font-size:24px; margin:0; }
+  .sub { color:var(--mute); font-size:14px; margin:0; }
   .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
-  .drop { display:block; border:2px dashed #c7c7cf; border-radius:10px; padding:28px 12px; text-align:center; cursor:pointer; color:var(--mute); }
+  h2 { font-size:14px; margin:0 0 10px; color:var(--mute); font-weight:600; }
+  .drop { display:block; border:2px dashed #c7c7cf; border-radius:10px; padding:22px 12px; text-align:center; cursor:pointer; color:var(--mute); }
   .drop.over { border-color:var(--accent); background:#eef3fd; color:var(--accent); }
   .drop b { color:var(--ink); }
-  #status { display:flex; align-items:center; gap:10px; font-size:15px; }
-  .dot { width:10px; height:10px; border-radius:50%; background:#bbb; flex:none; }
-  .dot.busy { background:#f0a020; animation:p 1s infinite; } .dot.ok { background:#2aa44f; } .dot.err { background:#d33; }
+  #det { width:100%; border-radius:8px; border:1px solid var(--line); margin-top:12px; background:#fafafa; }
+  .items { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+  .items button { border:1px solid var(--line); background:#fff; border-radius:8px; padding:8px 12px; font-size:14px; cursor:pointer; }
+  .items button.sel { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .mode { display:flex; flex-direction:column; gap:6px; font-size:14px; }
+  .mode label { cursor:pointer; } .mode input { margin-right:6px; }
+  .stage { position:relative; }
+  #status { display:flex; align-items:center; gap:10px; font-size:17px; font-weight:600; min-height:26px; }
+  .dot { width:12px; height:12px; border-radius:50%; background:#bbb; flex:none; }
+  .dot.busy { background:#f0a020; animation:p 1s infinite; } .dot.ok { background:#2aa44f; } .dot.err { background:#d33; } .dot.pause { background:#8a8f98; }
   @keyframes p { 50% { opacity:.35 } }
-  .bar { height:8px; background:#eee; border-radius:4px; overflow:hidden; margin-top:10px; display:none; }
-  .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width .4s; }
-  .hw { font-size:12px; color:var(--mute); margin-top:8px; }
-  .grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
-  @media (max-width:640px) { .grid { grid-template-columns:1fr; } }
-  .grid img { width:100%; border-radius:8px; border:1px solid var(--line); background:#fafafa; }
-  h2 { font-size:15px; margin:0 0 10px; }
-  .items { display:flex; flex-wrap:wrap; gap:8px; }
-  .items button { border:1px solid var(--line); background:#fff; border-radius:8px; padding:10px 14px; font-size:15px; cursor:pointer; }
-  .items button:hover:not(:disabled) { border-color:var(--accent); color:var(--accent); }
-  .items button.sel, .items button.sel:hover:not(:disabled) { background:var(--accent); color:#fff; border-color:var(--accent); }
-  .items button:disabled { cursor:default; opacity:.55; }
-  .items small { color:inherit; opacity:.7; margin-left:4px; }
-  .row { display:flex; gap:10px; margin-top:12px; flex-wrap:wrap; }
-  a.btn, button.btn { font-size:14px; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:#fff; color:var(--ink); text-decoration:none; cursor:pointer; }
-  .mode { display:flex; gap:18px; flex-wrap:wrap; margin-top:14px; font-size:14px; color:var(--mute); }
-  .mode label { cursor:pointer; } .mode input { margin-right:4px; }
+  .bar { height:10px; background:#eceef2; border-radius:5px; overflow:hidden; margin:12px 0 6px; }
+  .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width .3s; }
+  .nums { display:flex; gap:18px; flex-wrap:wrap; font-size:14px; color:var(--mute); font-variant-numeric:tabular-nums; }
+  .nums b { color:var(--ink); font-size:16px; }
+  .controls { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
+  .btn { font-size:16px; padding:11px 18px; border-radius:10px; border:1px solid var(--line); background:#fff; color:var(--ink); cursor:pointer; text-decoration:none; }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  .btn.danger { color:#c62828; border-color:#f1c4c4; }
+  .btn:disabled { opacity:.4; cursor:default; }
+  .small .btn { font-size:13px; padding:7px 10px; }
+  .paper-wrap { display:flex; justify-content:center; margin-top:14px; }
+  canvas { background:#fff; border:1px solid var(--line); border-radius:6px; box-shadow:0 2px 10px rgba(0,0,0,.06); max-width:100%; }
+  .hw { font-size:13px; color:var(--mute); display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+  .hw .pill { padding:2px 8px; border-radius:99px; background:#eceef2; }
+  .hw .pill.on { background:#e3f4e8; color:#1d7a3a; } .hw .pill.off { background:#fde8e8; color:#b42318; }
   .hide { display:none !important; }
 </style></head>
 <body><main>
-  <h1>Drawbot</h1>
-  <p class="sub">사진을 올리면 물체를 찾아주고, 고른 물체의 외곽선을 로봇이 그려요.</p>
+  <header><h1>Drawbot</h1><p class="sub">사진이나 캐릭터 그림을 올리면 로봇이 펜으로 그려요</p></header>
 
-  <div class="card">
-    <label class="drop" id="drop">
-      <input type="file" id="file" accept="image/*" hidden>
-      <b>사진 선택</b> 또는 여기로 끌어다 놓기<br><small>핸드폰에서는 바로 촬영도 돼요</small>
-    </label>
-  </div>
+  <section>
+    <div class="card">
+      <h2>1. 그림 올리기</h2>
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="image/*" hidden>
+        <b>파일 선택</b> 또는 여기로 끌어다 놓기
+      </label>
+      <img id="det" class="hide" alt="찾은 대상">
+    </div>
+    <div class="card hide" id="pick">
+      <h2>2. 그리는 방식</h2>
+      <div class="items" id="items"></div>
+      <div class="mode">
+        <label><input type="radio" name="mode" value="detail" checked> 안쪽 선까지 (눈, 입, 무늬)</label>
+        <label><input type="radio" name="mode" value="outline"> 바깥 테두리만 (가장 빠름)</label>
+        <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
+      </div>
+    </div>
+    <div class="card small">
+      <h2>기계</h2>
+      <div class="hw" id="hw"></div>
+      <div class="controls" id="mctl">
+        <button class="btn" data-a="pen_up">펜 올리기</button>
+        <button class="btn" data-a="pen_down">펜 내리기</button>
+        <button class="btn" data-a="home">원점으로</button>
+        <button class="btn hide" id="unlock" data-a="unlock">경보 풀기</button>
+        <button class="btn hide" id="connect">다시 연결</button>
+      </div>
+    </div>
+  </section>
 
-  <div class="card">
+  <section class="card stage">
     <div id="status"><span class="dot" id="dot"></span><span id="msg">연결 중...</span></div>
     <div class="bar" id="bar"><i id="fill"></i></div>
-    <div class="hw" id="hw"></div>
-  </div>
-
-  <div class="card hide" id="pick">
-    <h2>찾은 물체</h2>
-    <div class="items" id="items"></div>
-    <div class="mode">
-      <label><input type="radio" name="mode" value="detail" checked> 안쪽 선까지 (눈, 입, 무늬)</label>
-      <label><input type="radio" name="mode" value="color"> 색 영역별</label>
-      <label><input type="radio" name="mode" value="outline"> 바깥 외곽선만</label>
+    <div class="nums" id="nums"></div>
+    <div class="controls">
+      <button class="btn primary" id="start" disabled>그리기 시작</button>
+      <button class="btn" id="pause" disabled>멈춤</button>
+      <button class="btn" id="resume" disabled>재개</button>
+      <button class="btn danger" id="cancel" disabled>취소</button>
+      <a class="btn hide" id="gdl" href="#">G-code 받기</a>
+      <button class="btn" id="again">새 그림</button>
     </div>
-  </div>
-
-  <div class="grid">
-    <div class="card hide" id="detCard"><h2>인식 결과</h2><img id="det" alt="인식 결과">
-      <div class="hide" id="colWrap"><h2 style="margin-top:16px">색 나누기</h2><img id="col" alt="색 영역"></div></div>
-    <div class="card hide" id="prevCard"><h2>그릴 모양 (A4)</h2><img id="prev" alt="미리보기">
-      <div class="row"><a class="btn" id="gdl" href="#">G-code 받기</a>
-      <button class="btn" id="again">새 사진</button></div></div>
-  </div>
+    <div class="paper-wrap"><canvas id="cv" width="420" height="594"></canvas></div>
+  </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let ver = -1, busy = false;
+let ver = -1, S = null, paths = null, pathsUrl = null, paper = [210, 297], lens = null;
 
+async function post(url, body) {
+  const r = await fetch(url, { method:'POST', body: body instanceof Blob ? body : JSON.stringify(body || {}) });
+  let j = {}; try { j = await r.json(); } catch (e) {}
+  return { ok: r.ok, j };
+}
 async function upload(f) {
   if (!f) return;
-  $('msg').textContent = '사진 올리는 중...';
-  $('dot').className = 'dot busy';
-  try {
-    const r = await fetch('/api/upload', { method:'POST', body:f });
-    const j = await r.json();
-    if (!r.ok) alert(j.error || '실패');
-  } catch (e) { alert('서버에 연결이 안 돼요. app.py 가 켜져 있는지 확인하세요.'); }
+  $('msg').textContent = '올리는 중...';
+  const { ok, j } = await post('/api/upload', f);
+  if (!ok) $('msg').textContent = j.error || '실패';
   poll();
 }
 $('file').onchange = e => upload(e.target.files[0]);
@@ -345,55 +455,126 @@ const drop = $('drop');
 ['dragenter','dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave','drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', e => upload(e.dataTransfer.files[0]));
+document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
+  if (S && S.selected !== null) post('/api/select', { index: S.selected, mode: r.value }).then(poll);
+});
+$('start').onclick = () => post('/api/start').then(({ok, j}) => { if (!ok) $('msg').textContent = j.error; poll(); });
+['pause','resume','cancel'].forEach(a => $(a).onclick = () => post('/api/control', { action: a }).then(poll));
+document.querySelectorAll('#mctl [data-a]').forEach(b => b.onclick = () => post('/api/control', { action: b.dataset.a }).then(poll));
+$('connect').onclick = () => post('/api/connect').then(poll);
+$('again').onclick = async () => { await post('/api/reset'); $('file').value = ''; poll(); };
 
-async function pick(i) {
-  const mode = document.querySelector('input[name=mode]:checked').value;
-  const r = await fetch('/api/select', { method:'POST', body:JSON.stringify({index:i, mode}) });
-  if (!r.ok) alert('지금은 고를 수 없어요');
-  poll();
+function fmt(s) { s = Math.max(0, Math.round(s)); return s >= 60 ? `${Math.floor(s/60)}분 ${String(s%60).padStart(2,'0')}초` : `${s}초`; }
+const KIND = { character:'테두리 있는 캐릭터', lineart:'선 그림', illustration:'그림', photo:'실사 사진' };
+
+// ---------- 종이 그림 ----------
+const cv = $('cv'), ctx = cv.getContext('2d');
+function sizeCanvas() {
+  const W = Math.min(560, cv.parentElement.clientWidth - 4), H = W * paper[1] / paper[0];
+  const dpr = window.devicePixelRatio || 1;
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  cv.width = W * dpr; cv.height = H * dpr;
+  ctx.setTransform(dpr * W / paper[0], 0, 0, -dpr * H / paper[1], 0, dpr * H);   // mm 좌표, y 위로
 }
-$('again').onclick = async () => { await fetch('/api/reset', {method:'POST'}); $('file').value=''; poll(); };
+function stroke(p, upto) {
+  ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]);
+  const n = upto === undefined ? p.length : upto;
+  for (let i = 1; i < n; i++) ctx.lineTo(p[i][0], p[i][1]);
+  ctx.stroke();
+}
+function nearestVertex(p, pos) {
+  let best = 0, bd = 1e9;
+  for (let i = 0; i < p.length; i++) { const d = (p[i][0]-pos[0])**2 + (p[i][1]-pos[1])**2; if (d < bd) { bd = d; best = i; } }
+  return best;
+}
+function drawPaper() {
+  sizeCanvas();
+  const k = paper[0] / cv.clientWidth;          // 화면 1px 의 mm
+  ctx.clearRect(0, 0, paper[0], paper[1]);
+  if (!paths) return;
+  ctx.lineJoin = ctx.lineCap = 'round';
+  const job = S && S.job, active = job && ['drawing','paused','cancelling','done','cancelled','error'].includes(S.state);
+  const cur = active ? (S.state === 'done' ? paths.length : job.path) : -1;
+  ctx.lineWidth = 1.6 * k; ctx.strokeStyle = active ? '#cfd3da' : '#222';
+  paths.forEach((p, i) => { if (!active || i >= cur) stroke(p); });
+  if (active) {
+    ctx.strokeStyle = '#111'; ctx.lineWidth = 1.8 * k;
+    paths.forEach((p, i) => { if (i < cur) stroke(p); });
+    if (cur >= 0 && cur < paths.length && job.pos && S.machine.pen_down) stroke(paths[cur], nearestVertex(paths[cur], job.pos) + 1);
+  }
+  const pos = (S && S.machine && S.machine.pos) || null;
+  if (pos && S.machine.connected) {
+    ctx.beginPath(); ctx.arc(pos[0], pos[1], 6 * k, 0, 7);
+    if (S.machine.pen_down) { ctx.fillStyle = '#e5484d'; ctx.fill(); }
+    else { ctx.lineWidth = 2 * k; ctx.strokeStyle = '#e5484d'; ctx.stroke(); }
+  }
+}
+window.addEventListener('resize', drawPaper);
 
-let modeSynced = false;
+async function loadPaths(url) {
+  if (url === pathsUrl) return;
+  pathsUrl = url; paths = null;
+  if (url) paths = await (await fetch(url)).json();
+  drawPaper();
+}
+
 function render(s) {
-  if (!modeSynced) { document.querySelector(`input[name=mode][value="${s.mode}"]`).checked = true; modeSynced = true; }
+  S = s;
+  if (s.paper) paper = s.paper;
+  const st = s.state;
   $('msg').textContent = s.msg;
-  const working = ['detecting','working','drawing'].includes(s.state);
-  $('dot').className = 'dot ' + (working ? 'busy' : s.state === 'error' ? 'err' : s.state === 'done' ? 'ok' : '');
-  $('bar').style.display = s.state === 'drawing' || (s.state === 'done' && s.progress) ? 'block' : 'none';
-  $('fill').style.width = s.progress + '%';
-  $('hw').textContent = 'LCD ' + (s.lcd ? '연결됨' : '없음') + ' · 플로터 ' + (s.grbl ? '연결됨' : '없음 (G-code 만 만들어요)');
-  drop.style.pointerEvents = working ? 'none' : '';
-  drop.style.opacity = working ? .5 : 1;
+  $('dot').className = 'dot ' + ({detecting:'busy', working:'busy', drawing:'busy', cancelling:'busy', paused:'pause', error:'err', done:'ok', ready:'ok'}[st] || '');
+  const drawingish = ['drawing','paused','cancelling'].includes(st);
+  const busy = drawingish || ['detecting','working'].includes(st);
+  const job = s.job;
+  $('fill').style.width = (job ? job.progress : 0) + '%';
+  let nums = '';
+  if (s.info && !job) nums = `<span>예상 <b>${fmt(s.info.seconds)}</b></span><span>선 <b>${s.info.lines}</b>개</span><span>길이 <b>${s.info.length_m}</b> m</span>` + (s.info.kind ? `<span>${KIND[s.info.kind] || ''}</span>` : '');
+  if (job) nums = `<span>진행 <b>${Math.floor(job.progress)}%</b></span><span>지난 시간 <b>${fmt(job.elapsed)}</b></span>` + (st === 'done' ? '' : `<span>남은 시간 약 <b>${fmt(job.remaining)}</b></span>`);
+  $('nums').innerHTML = nums;
 
+  const m = s.machine, conn = m.connected;
+  $('hw').innerHTML = `<span class="pill ${conn ? 'on' : 'off'}">${conn ? '플로터 연결됨' : '플로터 없음'}</span>`
+    + (m.port ? `<span>${m.fake ? '가짜 GRBL' : m.port}</span>` : '')
+    + (conn ? `<span>상태 ${m.state}</span><span>펜 ${m.pen_down ? '내림' : '올림'}</span>` : '')
+    + (m.pos ? `<span>X ${m.pos[0]} · Y ${m.pos[1]}</span>` : '');
+  document.querySelectorAll('#mctl [data-a]').forEach(b => b.disabled = !conn || busy);
+  $('unlock').classList.toggle('hide', !(conn && (m.alarm || m.state === 'Alarm')));
+  $('connect').classList.toggle('hide', conn || !m.port && !m.error);
+
+  $('start').disabled = !(conn && ['ready','done','cancelled'].includes(st));
+  $('start').textContent = ['done','cancelled'].includes(st) ? '다시 그리기' : '그리기 시작';
+  $('pause').disabled = st !== 'drawing';
+  $('resume').disabled = st !== 'paused';
+  $('cancel').disabled = !['drawing','paused'].includes(st);
+  $('again').disabled = busy;
+  drop.style.pointerEvents = busy ? 'none' : ''; drop.style.opacity = busy ? .5 : 1;
+  $('gdl').classList.toggle('hide', !s.gcode); if (s.gcode) $('gdl').href = s.gcode;
+
+  $('det').classList.toggle('hide', !s.detected);
+  if (s.detected && !$('det').src.endsWith(s.detected)) $('det').src = s.detected;
   $('pick').classList.toggle('hide', !s.items.length);
+  document.querySelector(`input[name=mode][value="${s.mode}"]`).checked = true;
+  document.querySelectorAll('input[name=mode]').forEach(r => r.disabled = busy);
   $('items').innerHTML = '';
-  s.items.forEach((it, i) => {
+  if (s.items.length > 1) s.items.forEach((it, i) => {
     const b = document.createElement('button');
-    b.innerHTML = `${i + 1}. ${it.name}<small>${Math.round(it.conf * 100)}%</small>`;
+    b.textContent = `${i + 1}. ${it.name}`;
     if (s.selected === i) b.className = 'sel';
-    b.disabled = working;
-    b.title = '같은 물체를 다시 누르면 선택한 방식으로 다시 만들어요';
-    b.onclick = () => pick(i);
+    b.disabled = busy;
+    b.onclick = () => post('/api/select', { index: i, mode: document.querySelector('input[name=mode]:checked').value }).then(poll);
     $('items').appendChild(b);
   });
-  $('detCard').classList.toggle('hide', !s.detected);
-  if (s.detected && !$('det').src.endsWith(s.detected)) $('det').src = s.detected;
-  $('colWrap').classList.toggle('hide', !s.colors);
-  if (s.colors && !$('col').src.endsWith(s.colors)) $('col').src = s.colors;
-  $('prevCard').classList.toggle('hide', !s.preview);
-  if (s.preview && !$('prev').src.endsWith(s.preview)) $('prev').src = s.preview;
-  if (s.gcode) $('gdl').href = s.gcode;
-  $('again').disabled = working;
+  loadPaths(s.paths).then(drawPaper);
 }
 
 async function poll() {
   try {
     const s = await (await fetch('/api/status')).json();
     if (s.ver !== ver) { ver = s.ver; render(s); }
-  } catch (e) { $('msg').textContent = '서버 연결 끊김 (app.py 확인)'; $('dot').className = 'dot err'; }
+  } catch (e) { $('msg').textContent = '서버 연결 끊김 (app.py 를 확인하세요)'; $('dot').className = 'dot err'; }
 }
-setInterval(poll, 700); poll();
+setInterval(poll, 300); poll();
 </script></body></html>"""
 
 
@@ -409,37 +590,44 @@ def lan_ip():
 
 
 def main():
-    global lcd, grbl_port
-    ap = argparse.ArgumentParser(description="Drawbot 로컬 웹페이지")
-    ap.add_argument("--lcd", help="LCD 아두이노 포트 (예: COM4)")
-    ap.add_argument("--grbl", help="플로터 아두이노 포트 (예: COM3, /dev/cu.usbmodem1101, auto)")
-    ap.add_argument("--mode", choices=["detail", "color", "outline"], default="detail",
-                    help="처음 선택돼 있을 그리기 방식")
+    ap = argparse.ArgumentParser(description="Drawbot 시연용 웹 화면")
+    ap.add_argument("--grbl", help="플로터 포트 (COM3, /dev/cu.usbmodem1101, auto, fake=가짜 GRBL)")
+    ap.add_argument("--fake-speed", type=float, default=1.0, help="가짜 GRBL 흉내 속도 배수")
+    ap.add_argument("--mode", choices=["detail", "color", "outline"], default="detail", help="처음 고를 그리기 방식")
     ap.add_argument("--port", type=int, default=8000)
-    ap.add_argument("--phone", action="store_true", help="같은 와이파이 핸드폰에서도 접속 허용")
+    ap.add_argument("--phone", action="store_true", help="같은 와이파이의 다른 기기에서도 접속 허용")
     a = ap.parse_args()
 
     os.makedirs(OUT, exist_ok=True)
-    grbl_port = db.find_port(a.grbl) if a.grbl else None
+    G["port_arg"], G["fake_speed"] = a.grbl, a.fake_speed
+    S["mode"] = a.mode
+    S["paper"] = [db.CFG["paper"]["width"], db.CFG["paper"]["height"]]
+    if a.grbl:
+        S["machine"]["port"] = a.grbl
+        connect_machine()
     if db.DETECT == "foreground":
         import segment
         print(f"대상 분리: {segment.backend_name()}")
-    if a.lcd:
-        lcd = db.LcdPanel(a.lcd)
-        lcd_msg("Drawbot", "Upload a photo")
-        threading.Thread(target=lcd_listener, daemon=True).start()
-    update(lcd=bool(lcd), grbl=bool(grbl_port), mode=a.mode)
+    threading.Thread(target=monitor, daemon=True).start()
+    update()
 
     host = "0.0.0.0" if a.phone else "127.0.0.1"
     srv = ThreadingHTTPServer((host, a.port), Handler)
     print(f"브라우저에서 열기 → http://localhost:{a.port}")
     if a.phone and lan_ip():
-        print(f"핸드폰(같은 와이파이)  → http://{lan_ip()}:{a.port}")
+        print(f"다른 기기(같은 와이파이) → http://{lan_ip()}:{a.port}")
     print("끄려면 Ctrl+C")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\n종료")
+        job = G["job"]
+        if job and job.state in ("running", "paused"):
+            print("그리던 것을 취소합니다 (펜 들고 원점으로)")
+            job.cancel()
+            job.wait(60)
+        if G["grbl"]:
+            G["grbl"].close()
 
 
 if __name__ == "__main__":
