@@ -122,6 +122,74 @@ def test_cancel_lifts_pen_returns_home_without_alarm(conn, fake, cfg):
     assert job2.wait(30) == "done"
 
 
+def test_pause_at_stroke_end_lifts_pen_any_firmware(conn, fake, cfg):
+    job = grbl.Job(conn, square(cfg, size=150, times=3), cfg).start()
+    time.sleep(0.3)
+    assert job.pause(at_stroke_end=True)
+    t0 = time.time()
+    while job.pen_lifted is not True and time.time() - t0 < 20:
+        time.sleep(0.05)
+    assert job.pen_lifted is True
+    assert not fake.pen_down() and fake.state == "Idle"
+    pos = list(conn.status["wpos"])
+    time.sleep(0.5)
+    assert conn.status["wpos"] == pos
+    n_strokes = len(fake.strokes)
+    assert job.resume()
+    assert job.wait(60) == "done"
+    assert len(fake.strokes) == 3 and n_strokes < 3     # 멈춘 뒤 남은 네모를 이어서 다 그림
+
+
+def test_pause_detects_firmware_without_pen_lift(cfg):
+    f = fakegrbl.FakeGrbl({int(k[1:]): float(v) for k, v in machine.DEFAULTS["grbl"].items()},
+                          speed=20, spindle_stop_override=False)
+    f.start(port=0)
+    try:
+        g = grbl.Grbl(f.url(), log=lambda *a: None).connect()
+        job = grbl.Job(g, square(cfg, size=150, times=2), cfg).start()
+        time.sleep(0.4)
+        job.pause()
+        t0 = time.time()
+        while job.pen_lifted is None and time.time() - t0 < 10:
+            time.sleep(0.05)
+        assert job.pen_lifted is False and f.pen_down()
+        job.resume()
+        assert job.wait(60) == "done"
+        g.close()
+    finally:
+        f.close()
+
+
+def test_error_mid_job_stops_lifts_pen_and_goes_home(conn, fake, cfg):
+    lines = square(cfg, size=150)
+    lines.insert(len(lines) - 4, "G1 X50 Y50 Q9")      # 펌웨어가 모르는 줄 → error:20
+    job = grbl.Job(conn, lines, cfg).start()
+    assert job.wait(60) == "error"
+    assert "error:20" in job.error
+    assert not fake.pen_down() and fake.alarm is None
+    assert math.dist(conn.status["wpos"][:2], (0, 0)) < 0.01
+
+
+def test_learn_time_saves_factor_for_real_machine_only(cfg, tmp_path, monkeypatch):
+    import drawbot as db
+    monkeypatch.setattr(machine, "PATH", str(tmp_path / "m.json"))
+
+    class J:
+        measured_factor, total = 1.3, 120
+
+    class Real:
+        fake = None
+
+    class Fake:
+        fake = object()
+
+    assert db.learn_time(J, Fake, cfg) is None
+    assert db.learn_time(J, Real, cfg) == 1.3
+    assert machine.load()["speed"]["time_factor"] == 1.3
+    J.measured_factor = 1.1
+    assert db.learn_time(J, Real, cfg) == 1.2                # 지난 값과 반반
+
+
 def test_reset_while_moving_raises_alarm(conn, fake, cfg):
     """위키: 움직이는 중 리셋하면 ALARM:3. 가짜도 그대로 흉내 내는지"""
     conn.command("G1 X150 Y150 F3000")

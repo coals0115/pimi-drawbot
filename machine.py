@@ -33,6 +33,7 @@ DEFAULTS = {
         "travel": 5000,           # 펜 든 이동 mm/min. G0 은 GRBL 최대 속도($110)로 가므로 시간 계산용
         "accel": 500,             # 가속 mm/s² (GRBL $120/$121 과 같게). 시간 계산용
         "junction_deviation": 0.01,   # GRBL $11. 꺾이는 곳 속도 계산용
+        "time_factor": 1.0,       # 실제 걸린 시간 ÷ 계산한 시간. 진짜 기계로 다 그릴 때마다 저절로 갱신된다
     },
     "paper": {
         "width": 210,             # 종이 크기 mm (A4 세로)

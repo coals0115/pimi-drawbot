@@ -54,13 +54,15 @@ def servo_pulse(s, s_max, s_min):
 
 
 class FakeGrbl:
-    def __init__(self, settings=None, speed=1.0, pen="servo", spindle_restore_delay=4.0, trace_png=None):
+    def __init__(self, settings=None, speed=1.0, pen="servo", spindle_restore_delay=4.0, trace_png=None,
+                 spindle_stop_override=True):
         self.settings = dict(FACTORY)
         self.settings.update(settings or {})
         self.speed = speed
         self.pen_kind = pen
         self.restore_delay = spindle_restore_delay
         self.trace_png = trace_png
+        self.spindle_stop_override = spindle_stop_override   # False = 0x9E 를 모르는 펌웨어 흉내
         self.lock = threading.RLock()
         self.mpos = [0.0, 0.0, 0.0]
         self.wco = [0.0, 0.0, 0.0]
@@ -161,7 +163,7 @@ class FakeGrbl:
                     self.hold = True
                     self.jog_cancel = True
             elif ch == 0x9E:                                 # 멈춤 중 스핀들(서보 펜) 끄기·켜기
-                if self.state == "Hold:0":
+                if self.state == "Hold:0" and self.spindle_stop_override:
                     self.spindle_stopped = not self.spindle_stopped
 
     def _resume(self):
@@ -215,6 +217,8 @@ class FakeGrbl:
             return self.dollar(up, gen)
         if self.state in ("Alarm", "Jog"):
             return "error:9"                     # 위키: 경보·조그 중에는 G-code 가 잠긴다
+        if any(ch.isalpha() and ch not in "GMXYZFSPLN" for ch in up.split(";")[0]):
+            return "error:20"                    # 모르는 단어 (진짜 GRBL 도 지원 안 하는 명령은 거절)
         try:
             with self.lock:
                 blocks = self.interp.parse(line)

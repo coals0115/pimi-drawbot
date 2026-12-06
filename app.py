@@ -164,7 +164,9 @@ def job_info(job):
         "progress": round(job.progress, 1),
         "elapsed": round(job.elapsed()),
         "remaining": round(job.remaining),
-        "total": round(job.total),
+        "total": round(job.total * job.time_factor),
+        "pause_kind": job.pause_kind,
+        "pen_lifted": job.pen_lifted,
         "path": pol[i] if 0 <= i < len(pol) else -1,
         "pos": [round(v, 2) for v in st.get("wpos")[:2]] if st.get("wpos") else None,
         "error": job.error,
@@ -193,13 +195,23 @@ def monitor():
             kw["job"] = job_info(job)
             if job.state == "done":
                 kw.update(state="done", msg=f"다 그렸어요! ({db.fmt_time(job.elapsed())})")
+                if G.get("learned") is not job:
+                    G["learned"] = job
+                    db.learn_time(job, g)
             elif job.state == "cancelled":
                 kw.update(state="cancelled", msg="취소했어요. 펜을 들고 원점으로 돌아왔어요")
             elif job.state == "error":
-                kw.update(state="error", msg=f"그리기 중단: {job.error}")
+                kw.update(state="error", msg=f"그리기 중단: {job.error} (펜을 들고 원점으로 보냈어요)")
             elif job.state == "paused":
-                kw.update(state="paused", msg="멈춤 (펜을 들고 기다리는 중)" if db.CFG["pen"]["mode"] == "servo"
-                          and db.CFG["pen"]["pause_lifts_pen"] else "멈춤")
+                if job.pause_kind == "stroke":
+                    msg = "멈춤 (펜을 든 채 기다리는 중)" if job.pen_lifted else "지금 선을 다 그리고 멈춰요..."
+                elif job.pen_lifted is None:
+                    msg = "멈추는 중..."
+                elif job.pen_lifted:
+                    msg = "멈춤 (펜을 들고 기다리는 중)"
+                else:
+                    msg = "멈춤. 펜이 종이에 닿아 있어요. 오래 멈출 거면 재개 뒤 「이 선 끝나고 멈춤」을 쓰세요"
+                kw.update(state="paused", msg=msg)
             elif job.state == "cancelling":
                 kw.update(state="cancelling", msg="취소 중... 펜을 들고 원점으로 가요")
             elif job.state == "running":
@@ -212,9 +224,11 @@ def monitor():
 
 def control(action):
     job = G["job"]
-    if action in ("pause", "resume", "cancel"):
+    if action in ("pause", "pause_stroke", "resume", "cancel"):
         if not job:
             return False
+        if action == "pause_stroke":
+            return job.pause(at_stroke_end=True)
         return {"pause": job.pause, "resume": job.resume, "cancel": job.cancel}[action]()
     g = G["grbl"]
     if not g or S["state"] in BUSY:
@@ -425,7 +439,8 @@ PAGE = r"""<!doctype html>
     <div class="nums" id="nums"></div>
     <div class="controls">
       <button class="btn primary" id="start" disabled>그리기 시작</button>
-      <button class="btn" id="pause" disabled>멈춤</button>
+      <button class="btn" id="pause" disabled title="바로 멈춥니다 (펜이 종이 밖으로 나갈 때)">멈춤</button>
+      <button class="btn" id="pause_stroke" disabled title="지금 그리는 선을 끝내고 펜을 든 채 멈춥니다">이 선 끝나고 멈춤</button>
       <button class="btn" id="resume" disabled>재개</button>
       <button class="btn danger" id="cancel" disabled>취소</button>
       <a class="btn hide" id="gdl" href="#">G-code 받기</a>
@@ -459,7 +474,7 @@ document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
   if (S && S.selected !== null) post('/api/select', { index: S.selected, mode: r.value }).then(poll);
 });
 $('start').onclick = () => post('/api/start').then(({ok, j}) => { if (!ok) $('msg').textContent = j.error; poll(); });
-['pause','resume','cancel'].forEach(a => $(a).onclick = () => post('/api/control', { action: a }).then(poll));
+['pause','pause_stroke','resume','cancel'].forEach(a => $(a).onclick = () => post('/api/control', { action: a }).then(poll));
 document.querySelectorAll('#mctl [data-a]').forEach(b => b.onclick = () => post('/api/control', { action: b.dataset.a }).then(poll));
 $('connect').onclick = () => post('/api/connect').then(poll);
 $('again').onclick = async () => { await post('/api/reset'); $('file').value = ''; poll(); };
@@ -545,6 +560,7 @@ function render(s) {
   $('start').disabled = !(conn && ['ready','done','cancelled'].includes(st));
   $('start').textContent = ['done','cancelled'].includes(st) ? '다시 그리기' : '그리기 시작';
   $('pause').disabled = st !== 'drawing';
+  $('pause_stroke').disabled = st !== 'drawing';
   $('resume').disabled = st !== 'paused';
   $('cancel').disabled = !['drawing','paused'].includes(st);
   $('again').disabled = busy;

@@ -81,7 +81,8 @@ class Grbl:
                 # read(256) 은 256바이트가 찰 때까지 timeout 만큼 기다려 ok 가 늦게 닿는다. 와 있는 만큼만 읽는다
                 data = self.ser.read(self.ser.in_waiting or 1)
             except Exception as e:
-                self.log(f"시리얼 읽기 실패: {e}")
+                if self.alive:                       # 우리가 닫은 게 아니면 알림 (USB 빠짐 등)
+                    self.log(f"시리얼 읽기 실패: {e}")
                 self.alive = False
                 break
             if not data:
@@ -256,6 +257,16 @@ class Job:
         self._paused_at = None
         self.cancel_ev = threading.Event()
         self.thread = None
+        # 멈춤 방식: "hold" = 바로 멈춤(! 피드 홀드), "stroke" = 지금 선을 다 그리고 펜을 든 채 멈춤
+        self.measured_factor = None   # 다 그린 뒤: 실제 걸린 시간 ÷ 계산한 시간
+        self.pause_kind = None
+        self.pen_lifted = None        # 멈춘 동안 펜이 들렸나 (None = 아직 모름)
+        self.soft_go = threading.Event()
+        self.soft_go.set()
+        # 선 하나가 시작되는 줄(펜 든 이동 G0 X..). 「선 끝에서 멈춤」은 이 줄을 보내기 전에 기다린다
+        self.stroke_starts = {i for i, ln in enumerate(self.lines) if ln.upper().startswith("G0 X")}
+        # 실제/예상 시간 비율. machine.json 에 저장된 지난 실측값으로 시작하고, 그리는 동안 다시 잰다
+        self.time_factor = float(cfg["speed"].get("time_factor", 1.0) or 1.0)
 
     def _segments(self):
         """줄 번호 → (시작 좌표, 끝 좌표) — 이동 줄만. 작업 좌표 기준"""
@@ -276,29 +287,71 @@ class Job:
         self.thread.start()
         return self
 
-    def pause(self):
+    def pause(self, at_stroke_end=False):
+        """at_stroke_end=False: 바로 멈춘다(펜이 종이 밖으로 나갈 때). 서보 펜이면 0x9E 로 펜을 든다.
+        at_stroke_end=True : 지금 그리는 선을 끝내고 펜을 든 채 멈춘다. 펌웨어와 상관없이 펜이 들린다"""
         if self.state != "running":
             return False
-        self.g.realtime(b"!")
-        self.state = "paused"
         self._paused_at = time.time()
-        if self.cfg["pen"]["mode"] == "servo" and self.cfg["pen"].get("pause_lifts_pen"):
-            threading.Thread(target=self._lift_when_stopped, daemon=True).start()
+        self.pen_lifted = None
+        if at_stroke_end:
+            self.pause_kind = "stroke"
+            self.soft_go.clear()
+            self.state = "paused"
+            threading.Thread(target=self._wait_soft_stop, daemon=True).start()
+        else:
+            self.pause_kind = "hold"
+            self.g.realtime(b"!")
+            self.state = "paused"
+            if self.cfg["pen"]["mode"] == "servo" and self.cfg["pen"].get("pause_lifts_pen"):
+                threading.Thread(target=self._lift_when_stopped, daemon=True).start()
+            else:
+                self.pen_lifted = False
         self.on_update(self)
         return True
 
+    def _wait_soft_stop(self):
+        # 보낸 줄(지금 선 + 펜 올림)을 다 그리고 Idle 이 되면 펜이 들린 채 선 것
+        while self.state == "paused" and self.pause_kind == "stroke":
+            if self.g.status["state"] == "Idle" and self._sent_until_stroke_start():
+                self.pen_lifted = True
+                self.on_update(self)
+                return
+            self.g.wait_status(0.5)
+
+    def _sent_until_stroke_start(self):
+        return (self.acked + 1) in self.stroke_starts or self.acked + 1 >= len(self.lines)
+
     def _lift_when_stopped(self):
-        # 0x9E 는 Hold:0(다 선 뒤)에서만 먹는다 (위키)
-        if self.g.wait_state(lambda s: s == "Hold:0", 5.0) and self.state == "paused":
-            self.g.realtime(b"\x9e")
+        # 0x9E 는 Hold:0(다 선 뒤)에서만 먹는다 (위키). 펌웨어가 지원하지 않을 수 있어서, 보낸 뒤 상태의
+        # 스핀들 값(FS 두 번째)이 0 이 됐는지 확인한다
+        if not (self.g.wait_state(lambda s: s == "Hold:0", 5.0) and self.state == "paused"):
+            return
+        self.g.realtime(b"\x9e")
+        end = time.time() + 1.5
+        while time.time() < end and self.state == "paused":
+            self.g.wait_status(0.5)
+            if (self.g.status.get("spindle") or 0) == 0:
+                self.pen_lifted = True
+                self.on_update(self)
+                return
+        if self.state == "paused":
+            self.pen_lifted = False
+            self.g.log("멈춤 중 펜 들기(0x9E)가 안 먹었어요. 펜이 종이에 닿아 있을 수 있어요")
+            self.on_update(self)
 
     def resume(self):
         if self.state != "paused":
             return False
-        self.g.realtime(b"~")
+        if self.pause_kind == "stroke":
+            self.soft_go.set()
+        else:
+            self.g.realtime(b"~")
         if self._paused_at:
             self.paused_total += time.time() - self._paused_at
             self._paused_at = None
+        self.pause_kind = None
+        self.pen_lifted = None
         self.state = "running"
         self.on_update(self)
         return True
@@ -313,33 +366,37 @@ class Job:
         return True
 
     def _do_cancel(self):
-        g = self.g
         try:
-            g.realtime(b"!")
-            # 다 설 때까지 기다린 뒤 리셋해야 위치가 남는다 (Hold:1 에서 리셋하면 ALARM:3)
-            stopped = g.wait_state(lambda s: s in ("Hold:0", "Idle", "Alarm"), 10.0)
-            g.banner.clear()
-            g.realtime(b"\x18")
-            g.banner.wait(5.0)
-            time.sleep(0.2)
-            g.wait_status(1.0)
-            g._drain_acks()
-            if g.alarm or g.status["state"] == "Alarm":
-                g.log("리셋 뒤 경보 → 잠금 풀기 ($X)" + ("" if stopped else " (다 서기 전에 리셋돼 위치가 어긋났을 수 있음)"))
-                g.unlock()
-            import machine as M
-            for ln in M.pen_up_lines(self.cfg):       # 리셋하면 서보 펜은 저절로 올라가지만 Z 펜은 아니라서
-                g.command(ln)
-            g.command("G90")
-            g.command("G0 X0 Y0")
-            g.finish_motion()
-            g.wait_status(1.0)                       # 화면에 보일 위치를 새 상태로
-            g.wait_status(1.0)
+            self._stop_and_home()
             self.state = "cancelled"
         except Exception as e:
             self.error = str(e)
             self.state = "error"
         self.on_update(self)
+
+    def _stop_and_home(self):
+        """멈춤 → 다 선 것 확인 → 리셋 → (경보면 풀기) → 펜 올림 → 원점"""
+        g = self.g
+        g.realtime(b"!")
+        # 다 설 때까지 기다린 뒤 리셋해야 위치가 남는다 (Hold:1 에서 리셋하면 ALARM:3)
+        stopped = g.wait_state(lambda s: s in ("Hold:0", "Idle", "Alarm"), 10.0)
+        g.banner.clear()
+        g.realtime(b"\x18")
+        g.banner.wait(5.0)
+        time.sleep(0.2)
+        g.wait_status(1.0)
+        g._drain_acks()
+        if g.alarm or g.status["state"] == "Alarm":
+            g.log("리셋 뒤 경보 → 잠금 풀기 ($X)" + ("" if stopped else " (다 서기 전에 리셋돼 위치가 어긋났을 수 있음)"))
+            g.unlock()
+        import machine as M
+        for ln in M.pen_up_lines(self.cfg):       # 리셋하면 서보 펜은 저절로 올라가지만 Z 펜은 아니라서
+            g.command(ln)
+        g.command("G90")
+        g.command("G0 X0 Y0")
+        g.finish_motion()
+        g.wait_status(1.0)                       # 화면에 보일 위치를 새 상태로
+        g.wait_status(1.0)
 
     # ---------------- 진행 ----------------
     def _run(self):
@@ -355,6 +412,10 @@ class Job:
         watcher.start()
         try:
             for i, line in enumerate(self.lines):
+                if i in self.stroke_starts:           # 「선 끝에서 멈춤」: 다음 선으로 가기 전에 기다린다
+                    while not self.soft_go.wait(0.2):
+                        if self.cancel_ev.is_set():
+                            return
                 if self.cancel_ev.is_set():
                     return
                 r = g.send_line(line, cancel=self.cancel_ev)
@@ -371,17 +432,20 @@ class Job:
             if not self.cancel_ev.is_set():
                 self.cursor = len(self.lines) - 1
                 self.progress, self.remaining = 100.0, 0.0
+                if self.total > 0:
+                    self.measured_factor = self.elapsed() / self.total
                 self.state = "done"
         except GrblError as e:
             if self.cancel_ev.is_set():
                 return
             self.error = str(e)
-            self.state = "error"
             g.log(f"그리기 중단: {e}")
-            try:                                   # 오류가 나면 더 그리지 않게 세우고 펜을 든다
-                g.realtime(b"!")
-            except Exception:
-                pass
+            self.state = "error"
+            self.cancel_ev.set()                   # 더 보내지 않는다
+            try:                                   # 세우고, 펜을 들고, 원점으로 (취소와 같은 순서)
+                self._stop_and_home()
+            except Exception as e2:
+                g.log(f"멈추고 펜 들기 실패: {e2}")
         finally:
             self.on_update(self)
 
@@ -423,8 +487,8 @@ class Job:
         self.progress = 100.0 * t_now / self.total if self.total else 0.0
         # 남은 시간: 예상 남은 시간 × (실제 걸린 시간 ÷ 예상 걸린 시간). 앞부분이 너무 짧으면 보정 안 함
         elapsed = self.elapsed()
-        ratio = elapsed / t_now if t_now > 20 else 1.0
-        self.remaining = max(0.0, (self.total - t_now) * min(max(ratio, 0.5), 3.0))
+        ratio = elapsed / t_now if t_now > 20 else self.time_factor
+        self.remaining = max(0.0, (self.total - t_now) * min(max(ratio, 0.2), 5.0))
 
     def elapsed(self):
         if not self.started:

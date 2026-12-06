@@ -726,7 +726,23 @@ def estimate_seconds(gcode, cfg=None):
     cfg = cfg or CFG
     sp = cfg["speed"]
     ends = motion.estimate(gcode, accel=sp["accel"], jd=sp["junction_deviation"], max_rate=sp["travel"])
-    return ends[-1] if ends else 0.0
+    return (ends[-1] if ends else 0.0) * float(sp.get("time_factor", 1.0) or 1.0)
+
+
+def learn_time(job, g, cfg=None):
+    """진짜 기계로 다 그렸으면 「실제 ÷ 계산」 비율을 machine.json 에 저장해 다음 예상 시간에 쓴다.
+    가짜 GRBL 이나 30초 안쪽 짧은 그림은 건너뛴다. 지난 값과 반반 섞어 한 번 튄 값에 휘둘리지 않게 한다"""
+    cfg = cfg or CFG
+    if getattr(g, "fake", None) or not job.measured_factor or job.total < 30:
+        return None
+    old = float(cfg["speed"].get("time_factor", 1.0) or 1.0)
+    new = round(job.measured_factor if old == 1.0 else (old + job.measured_factor) / 2, 3)
+    cfg["speed"]["time_factor"] = new
+    saved = machine.load()
+    saved["speed"]["time_factor"] = new
+    machine.save(saved)
+    print(f"예상 시간 보정: 실제가 계산의 {job.measured_factor:.2f}배 → 다음부터 {new:.2f}배로 계산")
+    return new
 
 
 def fmt_time(sec):
@@ -830,6 +846,8 @@ def draw(gcode, g, cfg=None):
     print()
     if job.state == "error":
         raise RuntimeError(job.error)
+    if job.state == "done":
+        learn_time(job, g, cfg)
     return job.state
 
 
