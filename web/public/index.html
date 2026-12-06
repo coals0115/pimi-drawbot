@@ -171,6 +171,8 @@ async function upload(file) {
     clearTimeout(kill);
     let j = {};
     try { j = await r.json(); } catch (e) {}
+    // 429: Vercel 방화벽 「같은 IP 10분에 5장」 제한 (무료 한도 보호). 본문이 JSON 이 아니라 여기서 안내한다
+    if (r.status === 429) throw new Error("사진은 10분에 5장까지 올릴 수 있어요. 잠시 뒤에 다시 올려 주세요 (프리셋은 계속 볼 수 있어요)");
     if (!r.ok) throw new Error(j.error || (r.status === 504 ? "처리 시간이 너무 오래 걸렸어요. 다시 해 보세요" : `서버 오류 (${r.status})`));
     if (my === gen) show(j);
   } catch (e) {
