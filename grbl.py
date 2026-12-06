@@ -1,0 +1,445 @@
+"""
+GRBL 연결 — 그리기, 멈춤·재개·취소, 실제 펜 위치로 진행률과 남은 시간.
+
+GRBL v1.1 위키(Interface, Commands)를 따른다.
+  - 보내기: 한 줄 보내고 ok 를 기다린다 (「Simple Send-Response [Recommended]」).
+    ok 는 「읽고 대기열에 넣었다」는 뜻이라, 실제로 어디까지 그렸는지는 ? 상태 조회로 본다(5Hz 이하 권장)
+  - 실시간 문자(?, !, ~, Ctrl-X)는 줄바꿈 없이 아무 때나 보낸다. GRBL 이 받자마자 가로챈다
+  - 취소: 움직이는 중 리셋(Ctrl-X)은 「위치 보장 못 함」 경보(ALARM:3)가 난다.
+    그래서 ! 로 세운 뒤 Hold:0(다 섬)을 확인하고 리셋한다 → 위치가 남는다. 그다음 펜을 들고 원점으로
+  - 멈춤 동안 펜 들기: 서보 펜이면 Hold:0 에서 0x9E(스핀들 정지)를 보낸다. 재개하면 GRBL 이 펜을 되돌리고
+    잠시(기본 4초) 기다린 뒤 이어서 움직인다
+
+포트 이름: COM3, /dev/cu.usbmodem…, 또는 가짜 GRBL 이면 socket://127.0.0.1:2323
+"""
+import math
+import queue
+import re
+import threading
+import time
+
+import motion
+
+STATUS_HZ = 5                     # 위키 권장 상한
+BAUD = 115200
+
+
+class GrblError(RuntimeError):
+    pass
+
+
+class Grbl:
+    def __init__(self, port, log=print):
+        self.port = port
+        self.log = log
+        self.ser = None
+        self.wlock = threading.Lock()
+        self.acks = queue.Queue()            # ok / error:N
+        self.banner = threading.Event()
+        self.settings = {}
+        self.status = {"state": "Unknown", "mpos": None, "wpos": None, "wco": [0.0, 0.0, 0.0], "feed": 0}
+        self.last_status = 0.0
+        self.alarm = None
+        self.messages = []
+        self.alive = False
+        self.status_event = threading.Event()
+
+    # ---------------- 연결 ----------------
+    def connect(self, timeout=4.0):
+        import serial
+        self.ser = serial.serial_for_url(self.port, baudrate=BAUD, timeout=0.05)
+        self.alive = True
+        threading.Thread(target=self._reader, daemon=True).start()
+        # 진짜 아두이노는 포트를 열면 리셋되고 2초쯤 뒤 「Grbl 1.1」 인사를 보낸다
+        if not self.banner.wait(timeout):
+            self.log("GRBL 인사가 없어 리셋을 보냄")
+            self.realtime(b"\x18")
+            if not self.banner.wait(3.0):
+                self.close()
+                raise GrblError("GRBL 이 대답하지 않아요. 포트·전원·펌웨어를 확인하세요")
+        threading.Thread(target=self._poller, daemon=True).start()
+        self.wait_status(2.0)
+        return self
+
+    def close(self):
+        self.alive = False
+        try:
+            if self.ser:
+                self.ser.close()
+        except Exception:
+            pass
+
+    @property
+    def connected(self):
+        return self.alive and time.time() - self.last_status < 3.0
+
+    # ---------------- 받기 ----------------
+    def _reader(self):
+        buf = b""
+        while self.alive:
+            try:
+                # read(256) 은 256바이트가 찰 때까지 timeout 만큼 기다려 ok 가 늦게 닿는다. 와 있는 만큼만 읽는다
+                data = self.ser.read(self.ser.in_waiting or 1)
+            except Exception as e:
+                self.log(f"시리얼 읽기 실패: {e}")
+                self.alive = False
+                break
+            if not data:
+                continue
+            buf += data
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                self._handle(raw.decode(errors="ignore").strip())
+
+    def _handle(self, line):
+        if not line:
+            return
+        if line.startswith("<") and line.endswith(">"):
+            self._parse_status(line[1:-1])
+        elif line == "ok" or line.startswith("error"):
+            self.acks.put(line)
+        elif line.startswith("ALARM"):
+            self.alarm = line
+            self.log(f"GRBL 경보: {line}")
+        elif line.startswith("Grbl "):
+            self.banner.set()
+        elif line.startswith("$") and "=" in line:
+            k, v = line[1:].split("=", 1)
+            try:
+                self.settings[int(k)] = float(v)
+            except ValueError:
+                pass
+        elif line.startswith("["):
+            self.messages.append(line)
+            self.messages = self.messages[-50:]
+
+    def _parse_status(self, body):
+        parts = body.split("|")
+        st = dict(self.status)
+        st["state"] = parts[0]
+        for p in parts[1:]:
+            if ":" not in p:
+                continue
+            k, v = p.split(":", 1)
+            nums = [float(x) for x in v.split(",") if re.match(r"^-?\d+(\.\d+)?$", x)]
+            if k == "MPos":
+                st["mpos"], st["wpos"] = nums, None
+            elif k == "WPos":
+                st["wpos"], st["mpos"] = nums, None
+            elif k == "WCO":
+                st["wco"] = nums
+            elif k == "FS" and nums:
+                st["feed"] = nums[0]
+        # 위키: WPos = MPos − WCO
+        if st["mpos"] is not None:
+            st["wpos"] = [m - w for m, w in zip(st["mpos"], st["wco"])]
+        elif st["wpos"] is not None:
+            st["mpos"] = [w + o for w, o in zip(st["wpos"], st["wco"])]
+        self.status = st
+        self.last_status = time.time()
+        self.status_event.set()
+
+    def _poller(self):
+        while self.alive:
+            self.realtime(b"?")
+            time.sleep(1.0 / STATUS_HZ)
+
+    def wait_status(self, timeout=1.0):
+        self.status_event.clear()
+        return self.status_event.wait(timeout)
+
+    def wait_state(self, pred, timeout=10.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            if pred(self.status["state"]):
+                return True
+            self.wait_status(0.5)
+        return False
+
+    # ---------------- 보내기 ----------------
+    def realtime(self, b):
+        with self.wlock:
+            self.ser.write(b)
+
+    def _drain_acks(self):
+        while not self.acks.empty():
+            self.acks.get_nowait()
+
+    def send_line(self, line, cancel=None, timeout=None):
+        """한 줄 보내고 ok 를 기다린다. error 면 GrblError. 취소되면 None"""
+        with self.wlock:
+            self.ser.write((line.strip() + "\n").encode())
+        start = time.time()
+        while True:
+            try:
+                r = self.acks.get(timeout=0.1)
+                if r == "ok":
+                    return r
+                raise GrblError(f"'{line}' → {r}{explain_error(r)}")
+            except queue.Empty:
+                pass
+            if cancel is not None and cancel.is_set():
+                return None
+            if not self.alive:
+                raise GrblError("연결이 끊겼어요")
+            if time.time() - self.last_status > 3.0:
+                raise GrblError("GRBL 응답이 3초 넘게 없어요 (연결 끊김?)")
+            if timeout and time.time() - start > timeout:
+                raise GrblError(f"'{line}' 응답 시간 초과")
+
+    def command(self, line, timeout=10.0):
+        """설정·조그 같은 짧은 명령"""
+        self._drain_acks()
+        return self.send_line(line, timeout=timeout)
+
+    def read_settings(self):
+        self.settings = {}
+        self.command("$$")
+        return dict(self.settings)
+
+    def unlock(self):
+        self.alarm = None
+        return self.command("$X")
+
+    def wait_idle(self, timeout=120.0):
+        return self.wait_state(lambda s: s == "Idle", timeout)
+
+    def finish_motion(self, timeout=120.0):
+        """보낸 움직임이 실제로 다 끝날 때까지 기다린다.
+        위키: G4 P0.01(0보다 큰 기다림)을 넣으면 그 ok 는 앞의 움직임이 다 끝난 뒤에 온다"""
+        self._drain_acks()
+        return self.send_line("G4 P0.01", timeout=timeout)
+
+
+def explain_error(r):
+    hints = {
+        "error:9": " (경보 상태라 잠겨 있어요. $X 로 풀거나 리셋하세요)",
+        "error:8": " (Idle 상태에서만 되는 명령이에요)",
+        "error:20": " (펌웨어가 모르는 명령이에요. 펜 명령 방식(servo/z)을 확인하세요)",
+        "error:22": " (속도 F 가 없어요)",
+    }
+    return hints.get(r, "")
+
+
+class Job:
+    """G-code 한 벌을 그리는 작업. 진행률은 실제 펜 위치로 계산한다
+
+    progress: 0-100, 줄마다 예상 끝 시각(motion.estimate)을 기준으로 「지금 펜이 있는 선분」까지의 비율
+    remaining: 남은 예상 초. 앞부분을 그린 실제 속도로 보정한다"""
+
+    def __init__(self, grbl, lines, cfg, on_update=None):
+        self.g = grbl
+        self.lines = [ln for ln in (l.strip() for l in lines) if ln]
+        self.cfg = cfg
+        self.on_update = on_update or (lambda job: None)
+        sp = cfg["speed"]
+        self.ends = motion.estimate(self.lines, accel=sp["accel"], jd=sp["junction_deviation"],
+                                    max_rate=sp["travel"])
+        self.total = self.ends[-1] if self.ends else 0.0
+        self.segments = self._segments()
+        self.state = "ready"          # ready / running / paused / cancelling / cancelled / done / error
+        self.error = None
+        self.acked = -1               # ok 받은 마지막 줄 번호
+        self.cursor = 0               # 지금 펜이 있다고 본 줄 번호
+        self.progress = 0.0
+        self.remaining = self.total
+        self.started = None
+        self.paused_total = 0.0
+        self._paused_at = None
+        self.cancel_ev = threading.Event()
+        self.thread = None
+
+    def _segments(self):
+        """줄 번호 → (시작 좌표, 끝 좌표) — 이동 줄만. 작업 좌표 기준"""
+        interp = motion.Interpreter()
+        seg = {}
+        for i, line in enumerate(self.lines):
+            try:
+                for b in interp.parse(line, i):
+                    if b.kind == "move" and b.length > 1e-9:
+                        seg[i] = (b.start, b.end)
+            except ValueError:
+                pass
+        return seg
+
+    # ---------------- 조작 ----------------
+    def start(self):
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        return self
+
+    def pause(self):
+        if self.state != "running":
+            return False
+        self.g.realtime(b"!")
+        self.state = "paused"
+        self._paused_at = time.time()
+        if self.cfg["pen"]["mode"] == "servo" and self.cfg["pen"].get("pause_lifts_pen"):
+            threading.Thread(target=self._lift_when_stopped, daemon=True).start()
+        self.on_update(self)
+        return True
+
+    def _lift_when_stopped(self):
+        # 0x9E 는 Hold:0(다 선 뒤)에서만 먹는다 (위키)
+        if self.g.wait_state(lambda s: s == "Hold:0", 5.0) and self.state == "paused":
+            self.g.realtime(b"\x9e")
+
+    def resume(self):
+        if self.state != "paused":
+            return False
+        self.g.realtime(b"~")
+        if self._paused_at:
+            self.paused_total += time.time() - self._paused_at
+            self._paused_at = None
+        self.state = "running"
+        self.on_update(self)
+        return True
+
+    def cancel(self):
+        if self.state not in ("running", "paused"):
+            return False
+        self.state = "cancelling"
+        self.cancel_ev.set()
+        self.on_update(self)
+        threading.Thread(target=self._do_cancel, daemon=True).start()
+        return True
+
+    def _do_cancel(self):
+        g = self.g
+        try:
+            g.realtime(b"!")
+            # 다 설 때까지 기다린 뒤 리셋해야 위치가 남는다 (Hold:1 에서 리셋하면 ALARM:3)
+            stopped = g.wait_state(lambda s: s in ("Hold:0", "Idle", "Alarm"), 10.0)
+            g.banner.clear()
+            g.realtime(b"\x18")
+            g.banner.wait(5.0)
+            time.sleep(0.2)
+            g.wait_status(1.0)
+            g._drain_acks()
+            if g.alarm or g.status["state"] == "Alarm":
+                g.log("리셋 뒤 경보 → 잠금 풀기 ($X)" + ("" if stopped else " (다 서기 전에 리셋돼 위치가 어긋났을 수 있음)"))
+                g.unlock()
+            import machine as M
+            for ln in M.pen_up_lines(self.cfg):       # 리셋하면 서보 펜은 저절로 올라가지만 Z 펜은 아니라서
+                g.command(ln)
+            g.command("G90")
+            g.command("G0 X0 Y0")
+            g.finish_motion()
+            g.wait_status(1.0)                       # 화면에 보일 위치를 새 상태로
+            g.wait_status(1.0)
+            self.state = "cancelled"
+        except Exception as e:
+            self.error = str(e)
+            self.state = "error"
+        self.on_update(self)
+
+    # ---------------- 진행 ----------------
+    def _run(self):
+        g = self.g
+        self.state = "running"
+        self.started = time.time()
+        g._drain_acks()
+        if g.alarm or g.status["state"] == "Alarm":
+            self.state, self.error = "error", "GRBL 이 경보 상태예요. 설정 도우미에서 잠금을 풀거나 기계를 확인하세요"
+            self.on_update(self)
+            return
+        watcher = threading.Thread(target=self._watch, daemon=True)
+        watcher.start()
+        try:
+            for i, line in enumerate(self.lines):
+                if self.cancel_ev.is_set():
+                    return
+                r = g.send_line(line, cancel=self.cancel_ev)
+                if r is None:
+                    return
+                self.acked = i
+            # 다 보냈으면 실제로 다 그릴 때까지 기다림 (ok 는 대기열에 넣었다는 뜻일 뿐)
+            while not self.cancel_ev.is_set():
+                if g.status["state"] == "Idle" and self._near_end():
+                    break
+                if g.alarm:
+                    raise GrblError(f"그리는 중 경보: {g.alarm}")
+                g.wait_status(0.5)
+            if not self.cancel_ev.is_set():
+                self.cursor = len(self.lines) - 1
+                self.progress, self.remaining = 100.0, 0.0
+                self.state = "done"
+        except GrblError as e:
+            if self.cancel_ev.is_set():
+                return
+            self.error = str(e)
+            self.state = "error"
+            g.log(f"그리기 중단: {e}")
+            try:                                   # 오류가 나면 더 그리지 않게 세우고 펜을 든다
+                g.realtime(b"!")
+            except Exception:
+                pass
+        finally:
+            self.on_update(self)
+
+    def _near_end(self):
+        last = max(self.segments) if self.segments else -1
+        if last < 0:
+            return True
+        pos = self.g.status["wpos"]
+        return pos is not None and math.dist(pos[:2], self.segments[last][1][:2]) < 0.5
+
+    def _watch(self):
+        """상태 조회가 올 때마다 펜 위치 → 진행률"""
+        while self.state in ("running", "paused", "cancelling"):
+            self.g.wait_status(0.5)
+            self._update_progress()
+            self.on_update(self)
+
+    def _update_progress(self):
+        pos = self.g.status["wpos"]
+        if pos is None:
+            return
+        # 지금 펜이 있는 선분: cursor 부터 (ok 받은 줄 + 대기열 여유) 사이에서 가장 앞에 있는 것
+        hi = min(len(self.lines) - 1, self.acked + 1)
+        best = None
+        for i in range(self.cursor, hi + 1):
+            s = self.segments.get(i)
+            if s is None:
+                continue
+            d, f = _point_seg(pos, s[0], s[1])
+            if d < 0.3:
+                best = (i, f)
+                break
+        if best is None:
+            return
+        i, f = best
+        self.cursor = i
+        t0 = self.ends[i - 1] if i > 0 else 0.0
+        t_now = t0 + (self.ends[i] - t0) * f
+        self.progress = 100.0 * t_now / self.total if self.total else 0.0
+        # 남은 시간: 예상 남은 시간 × (실제 걸린 시간 ÷ 예상 걸린 시간). 앞부분이 너무 짧으면 보정 안 함
+        elapsed = self.elapsed()
+        ratio = elapsed / t_now if t_now > 20 else 1.0
+        self.remaining = max(0.0, (self.total - t_now) * min(max(ratio, 0.5), 3.0))
+
+    def elapsed(self):
+        if not self.started:
+            return 0.0
+        paused = self.paused_total + (time.time() - self._paused_at if self._paused_at else 0.0)
+        return time.time() - self.started - paused
+
+    def wait(self, timeout=None):
+        if self.thread:
+            self.thread.join(timeout)
+        end = time.time() + (timeout or 60)
+        while self.state == "cancelling" and time.time() < end:
+            time.sleep(0.05)
+        return self.state
+
+
+def _point_seg(p, a, b):
+    """점 p 와 선분 ab 의 거리, 그리고 선분 위 위치 비율(0-1). 3차원(Z 포함)"""
+    ax, ay, az = a
+    bx, by, bz = b
+    px, py, pz = (p + [0.0, 0.0, 0.0])[:3]
+    dx, dy, dz = bx - ax, by - ay, bz - az
+    L2 = dx * dx + dy * dy + dz * dz
+    f = 0.0 if L2 == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy + (pz - az) * dz) / L2))
+    cx, cy, cz = ax + f * dx, ay + f * dy, az + f * dz
+    return math.dist((px, py, pz), (cx, cy, cz)), f

@@ -1,0 +1,136 @@
+"""가짜 GRBL 로 연결·그리기·멈춤·재개·취소를 시험한다"""
+import math
+import time
+
+import pytest
+
+import fakegrbl
+import grbl
+import machine
+import motion
+
+
+def square(cfg, x=20, y=20, size=40, times=1):
+    lines = ["G21", "G90"] + machine.pen_up_lines(cfg)
+    for k in range(times):
+        o = k * 2
+        lines.append(f"G0 X{x + o} Y{y + o}")
+        lines += machine.pen_down_lines(cfg)
+        for px, py in [(x + size, y), (x + size, y + size), (x, y + size), (x, y)]:
+            lines.append(f"G1 X{px + o} Y{py + o} F{cfg['speed']['draw']}")
+        lines += machine.pen_up_lines(cfg)
+    lines.append("G0 X0 Y0")
+    return lines
+
+
+def test_banner_and_settings(conn):
+    s = conn.read_settings()
+    assert s[100] == 80 and s[110] == 5000
+    assert conn.status["state"] == "Idle"
+
+
+def test_draws_square_and_traces(conn, fake, cfg):
+    job = grbl.Job(conn, square(cfg), cfg).start()
+    assert job.wait(30) == "done"
+    assert job.progress == 100
+    assert len(fake.strokes) == 1
+    xs = [p[0] for p in fake.strokes[0]]
+    ys = [p[1] for p in fake.strokes[0]]
+    assert min(xs) == pytest.approx(20, abs=0.1) and max(xs) == pytest.approx(60, abs=0.1)
+    assert min(ys) == pytest.approx(20, abs=0.1) and max(ys) == pytest.approx(60, abs=0.1)
+    assert fake.max_planner > 1          # 대기열이 실제로 찼다 (ok 가 실행 완료를 뜻하지 않음)
+
+
+def test_s90_does_not_lower_pen_with_default_s30(conn, fake, cfg):
+    """원래 코드의 M3 S90 은 $30=1000 에서 펜이 안 내려간다 (vankesteren/grbl-servo 식)"""
+    cfg["pen"]["down_s"] = 90
+    job = grbl.Job(conn, square(cfg), cfg).start()
+    assert job.wait(30) == "done"
+    assert fake.strokes == []
+
+
+def test_z_pen_firmware(cfg):
+    f = fakegrbl.FakeGrbl({**{int(k[1:]): float(v) for k, v in machine.DEFAULTS["grbl"].items()}},
+                          speed=20, pen="z")
+    f.start(port=0)
+    try:
+        g = grbl.Grbl(f.url(), log=lambda *a: None).connect()
+        cfg["pen"]["mode"] = "z"
+        job = grbl.Job(g, square(cfg), cfg).start()
+        assert job.wait(30) == "done"
+        # Z 펜은 켤 때 Z=0(내려간 자리)이라 처음 한 점이 찍힌다. 실제 선은 하나
+        assert len([s for s in f.strokes if len(s) > 1]) == 1
+        g.close()
+    finally:
+        f.close()
+
+
+def test_progress_follows_pen_not_acks(conn, fake, cfg):
+    lines = square(cfg, size=150, times=3)
+    job = grbl.Job(conn, lines, cfg).start()
+    seen = []
+    t0 = time.time()
+    while job.state == "running" and time.time() - t0 < 30:
+        seen.append((job.progress, job.acked / len(lines) * 100))
+        time.sleep(0.05)
+    assert job.wait(30) == "done"
+    mid = [p for p in seen if 5 < p[0] < 95]
+    assert mid, "진행률이 중간값을 거쳐야 함"
+    # ok 기준 비율은 실제 펜 위치보다 앞서 간다
+    assert any(a > p + 5 for p, a in mid)
+    assert all(b[0] >= a[0] - 0.01 for a, b in zip(seen, seen[1:])), "진행률은 뒤로 가지 않음"
+
+
+def test_estimate_close_to_fake_time(conn, cfg):
+    lines = square(cfg, size=150, times=2)
+    sp = cfg["speed"]
+    est = motion.estimate(lines, accel=sp["accel"], jd=sp["junction_deviation"], max_rate=sp["travel"])[-1]
+    job = grbl.Job(conn, lines, cfg)
+    job.g.fake_speed = 20
+    t0 = time.time()
+    job.start()
+    assert job.wait(30) == "done"
+    real = (time.time() - t0) * 20
+    assert real == pytest.approx(est, rel=0.25)
+
+
+def test_pause_resume_lifts_pen(conn, fake, cfg):
+    job = grbl.Job(conn, square(cfg, size=150, times=2), cfg).start()
+    time.sleep(0.4)
+    assert job.pause()
+    assert conn.wait_state(lambda s: s == "Hold:0", 5)
+    time.sleep(0.3)
+    pos1 = list(conn.status["wpos"])
+    assert not fake.pen_down(), "멈춤 동안 펜을 든다 (0x9E)"
+    time.sleep(0.5)
+    assert conn.status["wpos"] == pos1, "멈춘 동안 움직이지 않음"
+    assert job.resume()
+    assert job.wait(60) == "done"
+    assert any("Restoring spindle" in m for m in conn.messages)
+
+
+def test_cancel_lifts_pen_returns_home_without_alarm(conn, fake, cfg):
+    job = grbl.Job(conn, square(cfg, size=150, times=3), cfg).start()
+    time.sleep(0.5)
+    assert job.cancel()
+    assert job.wait(60) == "cancelled"
+    assert fake.alarm is None, "다 선 뒤 리셋하면 경보가 안 난다"
+    assert not fake.pen_down()
+    assert math.dist(conn.status["wpos"][:2], (0, 0)) < 0.01
+    # 취소 뒤 다시 그릴 수 있다
+    job2 = grbl.Job(conn, square(cfg), cfg).start()
+    assert job2.wait(30) == "done"
+
+
+def test_reset_while_moving_raises_alarm(conn, fake, cfg):
+    """위키: 움직이는 중 리셋하면 ALARM:3. 가짜도 그대로 흉내 내는지"""
+    conn.command("G1 X150 Y150 F3000")
+    time.sleep(0.1)
+    conn.realtime(b"\x18")
+    time.sleep(0.3)
+    assert fake.alarm == 3
+    assert conn.alarm == "ALARM:3"
+    with pytest.raises(grbl.GrblError):
+        conn.command("G0 X0 Y0")
+    conn.unlock()
+    conn.command("G0 X0 Y0")
