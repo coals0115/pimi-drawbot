@@ -137,9 +137,47 @@ def foreground_object(img):
         print("대상 분리 결과 없음 → 배경색 기준으로 대체")
         return fallback_object(img)
     mask = keep_main_parts(clean_mask(m))
-    ink = None
+    ink = outline_ink(img, mask)            # 검은 테두리 캐릭터면 그 선을 그대로 따라 그림
+    if ink is not None:
+        print("테두리 있는 캐릭터로 판단 → 검은 선 가운데를 한 줄로 따라 그림")
     x, y, w, h = cv2.boundingRect(mask)
     return {"name": "object", "conf": 1.0, "mask": mask, "ink": ink, "box": (x, y, x + w, y + h)}
+
+
+def outline_ink(img, mask, near_px=5, min_ratio=0.6):
+    """대상 둘레 대부분이 진한 선으로 둘러싸였으면(캐릭터·만화) 그 진한 선만 골라 돌려준다. 아니면 None.
+
+    Canny 는 굵은 검은 테두리의 안쪽·바깥쪽 가장자리를 따로 잡아 선이 두 줄로 나온다.
+    캐릭터는 이미 그려진 선이 있으니 그 선(진한 픽셀)을 직접 가져와 lineart_paths 가 가운데 한 줄로 따라가게 한다.
+    실사는 둘레가 진한 선이 아니라서 대개 None 이 된다 (min_ratio 기준)."""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    region = cv2.dilate(mask, np.ones((2 * near_px + 1, 2 * near_px + 1), np.uint8))
+    vals = gray[region > 0]
+    if vals.size == 0:
+        return None
+    otsu, _ = cv2.threshold(vals.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    thr = min(100.0, float(otsu))                      # 진한 선: 아주 어두운 것만
+    dark = ((gray < thr) & (region > 0)).astype(np.uint8) * 255
+
+    # 대상 둘레 픽셀 중 near_px 안에 진한 선이 있는 비율
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not cnts:
+        return None
+    edge = np.vstack([c[:, 0, :] for c in cnts])
+    near = cv2.dilate(dark, np.ones((2 * near_px + 1, 2 * near_px + 1), np.uint8))
+    ratio = float((near[edge[:, 1], edge[:, 0]] > 0).mean())
+    if ratio < min_ratio:
+        return None
+    # 실사의 어두운 곳(그림자·검은 배경)은 뭉친 덩어리, 캐릭터 테두리는 가는 선.
+    # 아주 어두운 픽셀 중 선 두께 6px 이하인 비율: 시험 14장에서 캐릭터 0.45-0.89(작은 그림을 키운 푸신이 0.45),
+    # 실사 컵·사람 0.26-0.28. 둘 사이 중간값 0.37 을 기준으로 둔다
+    core = ((gray < 60) & (region > 0)).astype(np.uint8)
+    if core.any():
+        dt = cv2.distanceTransform(core, cv2.DIST_L2, 3)
+        if float((dt[core > 0] <= 3).mean()) < 0.37:
+            return None
+    dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))   # 선의 작은 틈 메우기
+    return remove_specks(dark)
 
 
 def detect_objects_yolo(img):
