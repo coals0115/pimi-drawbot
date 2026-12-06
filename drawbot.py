@@ -33,7 +33,7 @@ CFG = machine.load()
 
 # ---------------- 설정값 (선 뽑기) ----------------
 MIN_LEN_MM = 3                # 이보다 짧은 선은 버림
-SIMPLIFY_MM = 0.3             # 선 단순화 (클수록 점이 줄고 각짐)
+SIMPLIFY_MM = 0.1             # 선 단순화 (클수록 점이 줄고 각짐). 0.3 이면 지름 5mm 눈이 팔각형이 됐다. 펜 굵기(약 0.5mm)보다 훨씬 작게
 MERGE_MM = 0.3                # 끝점이 이만큼 가까운 선은 하나로 이어 그림 (펜을 덜 든다)
 CONF_MIN = 0.35               # 이 신뢰도보다 낮은 인식 결과는 버림
 YOLO_MODEL = "yolov8n-seg.pt" # 처음 실행 때 자동 다운로드 (DETECT="yolo" 일 때만 씀)
@@ -514,18 +514,44 @@ def save_color_preview(img, mask, out_png):
     return len(colors)
 
 
+def round_blob(comp, max_aspect=2.0):
+    """덩어리가 동그란가 (기운 직사각형으로 쟀을 때 긴 변 ≤ 짧은 변 × max_aspect).
+    볼터치 빗금처럼 짧고 굵은 선은 길쭉해서 점이 아니라 선으로 따라가야 한다 (점으로 보면 마름모 테두리가 그려졌다)"""
+    cnts, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not cnts:
+        return False
+    (_, _), (w, h), _ = cv2.minAreaRect(max(cnts, key=cv2.contourArea))
+    return max(w, h) <= max_aspect * max(min(w, h), 1.0)
+
+
 def lineart_paths(ink):
     """선화의 선들을 한 줄씩. 눈처럼 꽉 찬 작은 점은 동그라미로"""
     paths = []
     strokes = ink.copy()
     n, lab, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
     big = 0.08 * max(ink.shape)
+    short = 0.035 * max(ink.shape)          # 이보다 짧은 길쭉한 덩어리 = 빗금·감은 눈 같은 짧은 획
     for i in range(1, n):
         x, y, bw, bh, area = stats[i]
-        if max(bw, bh) < big and area > 0.45 * bw * bh:          # 작고 꽉 찬 덩어리 = 점 (눈 등)
-            comp = (lab == i).astype(np.uint8) * 255
+        if max(bw, bh) >= big or area < 4:
+            continue
+        comp = (lab == i).astype(np.uint8) * 255
+        if area > 0.45 * bw * bh and round_blob(comp):   # 작고 꽉 찬 동그란 덩어리 = 점 (눈 등)
             c, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
             paths += [(cc[:, 0, :], True) for cc in c]
+            strokes[lab == i] = 0
+            continue
+        # 짧은 획은 세선화·끝 깎기를 거치면 통째로 사라진다 → 긴 축을 따라 한 번 긋는다
+        cnts, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        (cx, cy), (w, h), ang = cv2.minAreaRect(max(cnts, key=cv2.contourArea))
+        if max(w, h) < short:
+            if area > 0.5 * max(w * h, 1.0):        # 곧은 획: 기운 직사각형을 거의 채운다
+                L = max(w, h) / 2
+                a = np.deg2rad(ang if w >= h else ang + 90)
+                d = np.array([np.cos(a), np.sin(a)]) * L
+                paths.append((np.array([[cx, cy] - d, [cx, cy] + d]), False))
+            else:                                    # 굽은 작은 획(「ㅅ」 입 등): 끝 깎기 없이 가운데 선을 따라간다
+                paths += trace_lines(thin(comp), min_px=3)
             strokes[lab == i] = 0
     paths += trace_lines(prune(thin(strokes), 4), min_px=10)
     return paths
@@ -570,14 +596,33 @@ def prune(skel, n=6):
 
 
 def trace_lines(skel, min_px=12):
-    """1픽셀 선 그림 → 끊기지 않는 선(점 목록)들. 갈림길에서 나눔"""
+    """1픽셀 선 그림 → 끊기지 않는 선(점 목록)들. 갈림길에서 나눔.
+
+    짧은 것을 버리는 기준은 「선 조각」이 아니라 「따로 떨어진 덩어리」다. 갈림길이 많은 곳(발, 몸이 맞닿는 곳)은
+    갈림길 사이 조각이 짧은데, 조각 길이로 버리면 진짜 선에 구멍이 났다. 외딴 잡티(min_px 픽셀 미만 덩어리)만 버린다.
+    갈림길에서 새로 시작하는 조각은 이미 지나간 갈림길 점에서 시작해 이어지게 한다"""
     sk = (skel > 0).astype(np.uint8)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(sk, connectivity=8)
+    small = np.zeros(n, bool)
+    small[1:] = stats[1:, cv2.CC_STAT_AREA] < min_px
+    sk[small[lab]] = 0
+    on = sk.astype(bool)
     nbr = cv2.filter2D(sk, -1, np.ones((3, 3), np.float32), borderType=cv2.BORDER_CONSTANT) - sk
     left = set(zip(*np.nonzero(sk)))
     steps = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
     # 끝점(이웃 1개)부터 시작하고, 남은 것(고리)은 아무 데서나
     starts = [pt for pt in left if nbr[pt] == 1]
     lines = []
+
+    h, w = sk.shape
+
+    def visited_neighbor(pt, exclude):
+        """pt 옆의 이미 지나간 선 점 (갈림길로 이어 붙일 점)"""
+        for dy, dx in steps:
+            q = (pt[0] + dy, pt[1] + dx)
+            if 0 <= q[0] < h and 0 <= q[1] < w and on[q] and q not in left and q not in exclude:
+                return q
+        return None
 
     def walk(start):
         line = [start]
@@ -591,6 +636,14 @@ def trace_lines(skel, min_px=12):
             cur = nxt[0]
             left.discard(cur)
             line.append(cur)
+        mine = set(line)
+        a = visited_neighbor(line[0], mine)          # 시작·끝이 이미 그린 선 옆이면 그 점까지 이어 붙임
+        if a is not None:
+            line.insert(0, a)
+        if len(line) > 1:
+            b = visited_neighbor(line[-1], mine | {a})
+            if b is not None:
+                line.append(b)
         return line
 
     for s in starts:
@@ -598,10 +651,42 @@ def trace_lines(skel, min_px=12):
             lines.append(walk(s))
     while left:
         lines.append(walk(next(iter(left))))
-    return [(np.array([[x, y] for y, x in ln]), False) for ln in lines if len(ln) >= min_px]
+    return [(np.array([[x, y] for y, x in ln]), False) for ln in lines if len(ln) >= 2]
 
 
 # ======================= 5. mm 변환 + 순서 =======================
+def drop_lonely_short(paths, min_len, touch=0.6):
+    """min_len(mm) 보다 짧으면서 다른 선에 닿지 않는(끝점이 touch mm 안에 다른 선이 없는) 선만 버린다.
+    갈림길 사이의 짧은 진짜 선은 남고, 혼자 떨어진 잡선만 지워진다"""
+    if not paths:
+        return []
+    lens = [float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum()) if len(p) > 1 else 0.0 for p in paths]
+    # 모든 선분(점 사이 구간)을 한 배열로: 끝점이 다른 선의 꼭짓점이 아니라 「중간」에 닿아도 알아보게
+    segs, owner = [], []
+    for i, p in enumerate(paths):
+        q = p if len(p) > 1 else np.vstack([p, p])
+        segs.append(np.hstack([q[:-1], q[1:]]))
+        owner.append(np.full(len(q) - 1, i))
+    segs, owner = np.vstack(segs), np.concatenate(owner)
+
+    def dist(pt, s):
+        a, b = s[:, :2], s[:, 2:]
+        ab = b - a
+        L2 = np.maximum((ab ** 2).sum(1), 1e-12)
+        t = np.clip(((pt - a) * ab).sum(1) / L2, 0, 1)
+        return np.linalg.norm(a + ab * t[:, None] - pt, axis=1)
+
+    keep = []
+    for i, p in enumerate(paths):
+        if lens[i] >= min_len:
+            keep.append(p)
+            continue
+        others = segs[owner != i]
+        if len(others) and min(dist(p[0], others).min(), dist(p[-1], others).min()) <= touch:
+            keep.append(p)
+    return keep
+
+
 SMOOTH_PX = 1.5               # 픽셀 계단을 펴는 정도 (가우시안 σ, 픽셀). 펜 굵기보다 훨씬 작다
 
 
@@ -643,8 +728,6 @@ def to_mm(paths, cfg=None):
     out = []
     for p, closed in paths:
         p = smooth(p.astype(np.float32), closed).reshape(-1, 1, 2)
-        if cv2.arcLength(p, closed) * s < MIN_LEN_MM:
-            continue
         p = cv2.approxPolyDP(p, SIMPLIFY_MM / s, closed)[:, 0, :]
         if closed:
             p = np.vstack([p, p[:1]])            # 닫힌 선은 시작점으로 돌아와서 끝냄
@@ -904,7 +987,7 @@ def build(img, obj, mode="detail", cfg=None):
     """대상 하나 → (mm 선 목록, G-code, 정보). 웹·명령줄이 같이 쓴다"""
     cfg = cfg or CFG
     raw = extract_paths(img, obj["mask"], ink=obj.get("ink"), mode=mode, kind=obj.get("kind"))
-    mm = to_mm(raw, cfg)
+    mm = drop_lonely_short(to_mm(raw, cfg), MIN_LEN_MM)
     if not mm:
         raise RuntimeError("그릴 선이 없음 (물체가 너무 작거나 마스크가 비었음)")
     before = order_paths(mm)

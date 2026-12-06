@@ -115,3 +115,28 @@ def test_result_json_small_and_complete():
         assert k in r
     assert r["detected"].startswith("data:image/jpeg;base64,")
     assert len(json.dumps(r)) < 4_000_000
+
+
+def test_trace_keeps_short_bridge_between_junctions_and_drops_specks():
+    """갈림길 사이 짧은 선(발·몸이 맞닿는 곳)은 남기고, 외딴 잡티만 버린다"""
+    sk = np.zeros((60, 60), np.uint8)
+    sk[5:55, 10] = 255                     # 왼쪽 세로선
+    sk[5:55, 17] = 255                     # 오른쪽 세로선
+    sk[30, 11:17] = 255                    # 둘을 잇는 6px 다리
+    sk[50:53, 40] = 255                    # 외딴 3px 잡티
+    lines = db.trace_lines(sk, min_px=10)
+    pts = np.vstack([p for p, _ in lines])
+    assert any((pts == [13, 30]).all(1))   # 다리가 남았다
+    assert not any((pts[:, 0] == 40))      # 잡티는 버렸다
+    # 갈림길에서 끊기지 않는다: 다리 선의 양 끝이 세로선에 닿는다
+    bridge = [p for p, _ in lines if any((p == [13, 30]).all(1))][0]
+    ends = {tuple(bridge[0]), tuple(bridge[-1])}
+    assert any(e[0] == 10 for e in ends) and any(e[0] == 17 for e in ends)
+
+
+def test_short_path_touching_others_survives_mm_filter():
+    long_a = np.array([[20.0, 20], [20, 80]])
+    short_b = np.array([[20.0, 50], [21.5, 50]])          # 1.5mm, 긴 선 가운데에 붙음
+    lonely = np.array([[100.0, 100], [101, 100]])         # 1mm, 혼자
+    kept = db.drop_lonely_short([long_a, short_b, lonely], 3.0)
+    assert len(kept) == 2 and any(np.allclose(k, short_b) for k in kept)
