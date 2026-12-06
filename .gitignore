@@ -4,3 +4,4 @@ out/
 *.pt
 *.onnx
 capture.jpg
+models/

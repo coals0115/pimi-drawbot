@@ -9,3 +9,6 @@ transformers
 timm
 kornia
 einops
+onnxruntime
+vpype
+pytest

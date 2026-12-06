@@ -1,35 +1,84 @@
 # pimi-drawbot
 
-사진이나 캐릭터 그림을 올리면 그릴 대상을 떼어 내 선을 뽑고, G-code로 바꿔 A4 펜 플로터(아두이노 UNO + CNC Shield + GRBL)로 그린다.
+사진이나 캐릭터 그림을 올리면 그릴 대상을 떼어 내 선을 뽑고, G-code로 바꿔 A4 펜 플로터(아두이노 UNO + CNC Shield + GRBL)로 그린다. 그리는 동안 멈춤·재개·취소가 되고, 진행률과 남은 시간은 실제 펜 위치로 계산한다.
 
 ```
-사진·그림 → 대상 떼어 내기 → 선 뽑기 → 종이 좌표·그리는 순서 → G-code → 아두이노(GRBL) → 펜 플로터
+사진·그림 → 대상 떼어 내기 → 선 뽑기 → 종이 좌표·선 정리·순서 → G-code → 아두이노(GRBL) → 펜 플로터
 ```
 
-## 실행
+## 설치
 
 ```bash
-# 맥·윈도 공통 (Python 3.11-3.13 권장)
+# 맥·윈도 공통 (Python 3.11-3.13)
 python -m venv .venv
 # 맥:    source .venv/bin/activate
 # 윈도:  .venv\Scripts\activate
 pip install -r requirements.txt
 # 맥이면 추가 (Apple Vision으로 대상 분리, 장당 약 0.1초)
 pip install -r requirements-mac.txt
+```
 
-python app.py                 # 웹페이지만 (G-code 파일까지 만들고 끝)
-python app.py --grbl auto     # 플로터 연결. 아두이노 포트를 자동으로 찾는다
-python app.py --grbl COM3     # 포트 직접 지정 (맥은 /dev/cu.usbmodem…)
-python app.py --phone         # 같은 와이파이 휴대폰에서도 접속
+## 시연 (웹 화면)
+
+```bash
+python app.py --grbl auto          # 플로터 연결. 아두이노 포트를 자동으로 찾는다
+python app.py --grbl COM3          # 포트 직접 지정 (맥은 /dev/cu.usbmodem…)
+python app.py --grbl fake          # 기계 없이 가짜 GRBL로 연습
+python app.py                      # 플로터 없이 G-code 파일까지만
 ```
 
 브라우저에서 http://localhost:8000
 
-명령줄로만 돌릴 때:
+1. 그림 파일을 올린다 → 그릴 대상을 찾고 미리보기와 예상 시간이 나온다
+2. 그리는 방식을 고른다 (안쪽 선까지 / 바깥 테두리만 / 색 영역 경계)
+3. 「그리기 시작」 → 종이 그림 위에 그린 선은 검게, 펜 위치는 빨간 점으로 실시간 표시
+4. 「멈춤」(서보 펜은 펜을 들고 기다림) · 「재개」 · 「취소」(펜을 들고 원점으로)
+
+## 조립한 날: 처음 설정
 
 ```bash
-python drawbot.py photo.png --pick 1            # G-code와 미리보기만 만들기 (out/)
-python drawbot.py photo.png --grbl auto         # 바로 그리기
+python setup_grbl.py               # 메뉴 순서대로
+```
+
+| 메뉴 | 하는 일 |
+|---|---|
+| 1. 상태·설정 보기 | `$$`로 지금 설정을 읽는다. 경보 상태면 풀어 준다 |
+| 2. 권장 설정 넣기 | `$100/$101=80` 스텝/mm, `$110/$111=5000` 최대 속도, `$120/$121=500` 가속, `$32=0` 레이저 모드 끔, `$30=1000` |
+| 3. 펜 맞추기 | 펜 방식(servo/z)을 고르고, 값을 바꿔 가며 올림·내림을 시험해 `machine.json`에 저장 |
+| 4. 축 방향 확인 | +X·+Y로 10mm 움직여 보고, 반대로 가면 `$3`(방향 뒤집기)를 고친다 |
+| 5. 거리 보정 | 100mm 움직여 자로 잰 값으로 `$100`·`$101`을 고친다 |
+| 6. 종이 원점 맞추기 | 키(w/a/s/d)로 펜을 종이 왼쪽 아래 모서리로 옮겨 원점으로 저장 (`G10 L20`, 전원을 꺼도 남는다) |
+| 7. 시험 그리기 | 종이 여백에 네모와 대각선을 그리고, 걸린 시간을 예상과 비교 |
+
+기계에 맞는 숫자(펜 값, 속도, 종이 크기·여백)는 모두 `machine.json`에 있다. 코드를 고칠 필요가 없다.
+
+### 펜 방식 두 가지
+
+서보 펜 GRBL 펌웨어는 크게 두 갈래라 둘 다 지원한다.
+
+| `pen.mode` | 펌웨어 예 | 펜 내림 | 펜 올림 |
+|---|---|---|---|
+| `servo` | vankesteren/grbl-servo 계열 | `M3 S<down_s>` | `M5` |
+| `z` | bdring/Grbl_Pen_Servo 계열 | `G1 Z<z_down>` | `G0 Z<z_up>` |
+
+`servo` 방식에서 S 값은 `$30`(최대 S)에 대한 비율로 펄스가 정해진다. 기본 `$30=1000`이면 `M3 S90`은 `M5`와 같은 펄스라 펜이 내려가지 않는다. 설정 도우미 3번으로 실제로 닿는 값을 찾는다.
+
+## 기계 없이 시험
+
+```bash
+python fakegrbl.py --speed 10              # 가짜 GRBL 서버 (socket://127.0.0.1:2323)
+python app.py --grbl socket://127.0.0.1:2323
+python drawbot.py photo.png --grbl fake --fake-speed 20   # 명령줄로 그려 보고, 그린 선을 out/*_fake_trace.png 로
+pytest tests                               # 연결·멈춤·재개·취소·진행률·설정 도우미 시험
+```
+
+가짜 GRBL은 GRBL 1.1처럼 대답한다: `ok`/`error`, 상태 조회, 계획 대기열(15칸), 가속·감속, 멈춤·재개, 움직이는 중 리셋하면 경보(`ALARM:3`), 서보 펜 펄스 계산, 조그.
+
+## 명령줄로만
+
+```bash
+python drawbot.py photo.png --pick 1            # G-code와 미리보기만 (out/)
+python drawbot.py photo.png --grbl auto         # 바로 그리기 (Ctrl+C = 취소)
 python drawbot.py photo.png --outline-only      # 바깥 테두리만
 python drawbot.py photo.png --color             # 색 영역 경계로
 ```
@@ -39,8 +88,41 @@ python drawbot.py photo.png --color             # 색 영역 경계로
 | 파일 | 하는 일 |
 |---|---|
 | `segment.py` | 그릴 대상 떼어 내기. 맥은 Apple Vision, 그 밖은 BiRefNet_lite |
-| `drawbot.py` | 선 뽑기, 종이 좌표 변환, 그리는 순서, G-code, GRBL 전송, 명령줄 실행 |
-| `app.py` | 웹 화면 (사진 올리기, 그릴 방식 고르기, 미리보기, 진행률) |
+| `lineart.py` | 실사 사진 → 선 그림 (Informative Drawings ONNX, 처음 쓸 때 `models/`에 내려받음) |
+| `drawbot.py` | 선 뽑기, 종이 좌표, 선 정리·순서, G-code, 예상 시간, 명령줄 실행 |
+| `machine.py` | 기계 설정(`machine.json`): 펜 명령, 속도, 종이 |
+| `motion.py` | G-code 읽기와 GRBL식 시간 계산(가속, 꺾이는 곳 감속) |
+| `grbl.py` | GRBL 연결: 보내기, 상태 조회, 멈춤·재개·취소, 진행률·남은 시간 |
+| `fakegrbl.py` | 가짜 GRBL (기계 없이 시험) |
+| `setup_grbl.py` | 조립한 날 처음 설정 도우미 |
+| `app.py` | 시연용 웹 화면 |
+
+## 어떻게 동작하나
+
+### 선 뽑기
+
+| 그림 종류 (자동 판단) | 선 뽑는 방법 |
+|---|---|
+| 검은 테두리가 있는 캐릭터 | 테두리 선 가운데를 한 줄로 따라간다. 색 경계로 뽑으면 굵은 테두리의 안쪽·바깥쪽이 따로 잡혀 두 줄이 된다 |
+| 속이 빈 선 그림 | 선을 그대로 따라간다 |
+| 실사 사진 | 선화 모델(Informative Drawings, MIT). 진한 선에 이어진 옅은 선까지 남겨 얼굴처럼 옅게 그린 곳도 살린다 |
+| 테두리 없는 그림 | 색 경계 |
+
+대상 찾기는 종류를 안 따지는 전경 분리가 기본이다(`DRAWBOT_DETECT=yolo`로 YOLO 80종도 쓸 수 있다). 시험 그림 14장에서 YOLO는 곰 캐릭터를 「donut」, 치이카와를 「kite」로 잡았고, 전경 분리(Apple Vision)는 13장을 깔끔하게 잡았다.
+
+### 그리는 시간 줄이기 (그림 모양은 그대로)
+
+- 픽셀을 따라 걸은 선의 계단을 1.5픽셀 범위에서 편다. GRBL은 꺾일 때마다 속도를 줄이므로 시간만 늘고 선이 삐뚤빼뚤해진다
+- 끝점이 0.3mm 안으로 붙은 선은 이어서 한 번에 그린다 (vpype `linemerge`)
+- 원점에서 가까운 선부터 greedy로 순서를 정하고 two-opt로 다듬는다 (vpype `linesort --two-opt`). 펜 든 이동이 가장 짧은 쪽을 쓴다
+- 시험 그림 14장 예상 합계: 24분 10초 → 20분 11초
+
+### GRBL과 주고받기 (GRBL v1.1 위키 기준)
+
+- 한 줄 보내고 `ok`를 기다린다 (위키 권장 「Simple Send-Response」). `ok`는 「대기열에 넣었다」는 뜻이라 실제로 어디까지 그렸는지는 `?` 상태 조회(초당 5번)로 받은 펜 위치로 계산한다
+- 취소는 `!`(멈춤) → 다 선 것(`Hold:0`) 확인 → 리셋(Ctrl-X) 순서다. 움직이는 중에 리셋하면 위치를 못 믿는다는 경보(`ALARM:3`)가 나기 때문이다. 그다음 펜을 들고 원점으로 간다
+- 멈춤 동안 서보 펜은 `0x9E`(멈춤 중 스핀들 끄기)로 펜을 들어 잉크 번짐을 막는다. 재개하면 GRBL이 펜을 되돌리고 잠시 기다린 뒤 이어서 그린다
+- 예상 시간은 GRBL planner의 식(가속, 꺾이는 곳 감속, `M3`/`M5`·`G4` 앞에서 정지)으로 계산하고, 그리는 중에는 앞부분의 실제 속도로 남은 시간을 보정한다
 
 ## 맥과 윈도에서 다른 것 (코드는 하나)
 
@@ -49,28 +131,5 @@ python drawbot.py photo.png --color             # 색 영역 경계로
 | 대상 분리 | Apple Vision (OS 내장, 약 0.1초) | BiRefNet_lite (MIT). GPU(cuda)가 있으면 빠르고, 없으면 CPU라 느릴 수 있다 |
 | 아두이노 포트 | `/dev/cu.usbmodem…` | `COM3` 등 |
 
-- 대상 분리 방법은 프로그램이 켜질 때 `segment.py`가 고르고 출력한다. 강제로 고르기: 환경변수 `DRAWBOT_SEG=apple-vision | birefnet | none`
-- `--grbl auto`는 이름·설명에 arduino, usbmodem, CH340 등이 들어간 포트가 하나일 때 그걸 쓴다. 못 찾거나 여러 개면 목록을 보여 주고 멈춘다
-
-## 대상 찾기
-
-| 설정 `DRAWBOT_DETECT` | 하는 일 |
-|---|---|
-| `foreground` (기본) | 종류를 안 따지고 눈에 띄는 대상을 통째로 1개. 배경이 한 색이고 속이 빈 선 그림이면 선을 그대로 따라 그린다 |
-| `yolo` | YOLOv8n-seg 80종 이름으로 여러 개 (사진 속 물체를 종류로 골라야 할 때). `pip install ultralytics` 필요, AGPL-3.0 |
-
-기본값을 전경 분리로 둔 이유: 시험 그림 14장에서 YOLO는 곰 캐릭터를 「donut」, 치이카와를 「kite」·「remote」, 커피잔 사진을 「dining table」로 잡았고 캐릭터 여러 장은 아예 못 찾았다. 전경 분리(Apple Vision)는 14장 중 13장을 깔끔하게 잡았다.
-
-## 캐릭터 선 뽑기
-
-검은 테두리가 있는 캐릭터는 그 테두리 선 가운데를 한 줄로 따라 그린다(`outline_ink`). 색 경계(Canny)로 뽑으면 굵은 테두리의 안쪽·바깥쪽 가장자리가 따로 잡혀 선이 두 줄로 나온다.
-
-- 켜지는 조건: 대상 둘레의 60% 이상이 진한 선으로 둘러싸여 있고, 아주 어두운 픽셀의 37% 이상이 가는 선일 때. 실사의 그림자·검은 배경은 뭉친 덩어리라 걸러진다 (시험 14장: 캐릭터 0.45-0.89, 실사 0.26-0.28)
-- 진한 선만 따라가므로 회색 무늬처럼 옅은 선은 빠진다
-- 투명 배경 PNG는 흰 바탕에 얹어 읽는다
-
-## 할 일
-
-- 실사 사진의 선 뽑기: 지금은 색 경계(Canny)라 털·옷감 잔선이 많다 → 학습된 선화 모델로 교체
-- 펜 명령(`M3 S90`)을 실제 서보 펌웨어·`$30` 설정에 맞추기
-- 그리는 중 멈춤·재개 버튼, 진행률을 실제 펜 위치 기준으로
+- 강제로 고르기: `DRAWBOT_SEG=apple-vision | birefnet | none`
+- `--grbl auto`는 이름·설명에 arduino, usbmodem, CH340 등이 들어간 포트가 하나일 때 그걸 쓴다. 못 찾거나 여러 개면 목록을 보여 주고 멈춘다. 호환 보드(CH340)는 맥에서 드라이버가 필요할 수 있다
