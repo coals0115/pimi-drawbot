@@ -339,6 +339,63 @@ def save_detections(img, items, out_png):
     cv2.imwrite(out_png, vis)
 
 
+# ======================= 3. 물체 고르기 =======================
+class LcdPanel:
+    """LCD 아두이노(lcd_menu.ino)와 주고받는 시리얼 통신
+
+    PC → 아두이노 : LIST <개수> / ITEM <이름> (개수만큼) / END
+                    MSG <윗줄>|<아랫줄>
+    아두이노 → PC : READY (켜졌을 때), SEL <번호 1부터>
+    """
+
+    def __init__(self, port, baud=9600):
+        import serial
+        self.ser = serial.Serial(port, baud, timeout=0.2)
+        time.sleep(2)                              # 포트 열면 아두이노가 리셋됨
+        self.ser.reset_input_buffer()
+
+    def send(self, line):
+        self.ser.write((line + "\n").encode("ascii", "replace"))
+        self.ser.flush()
+        time.sleep(0.03)
+
+    def message(self, top, bottom=""):
+        self.send(f"MSG {top[:16]}|{bottom[:16]}")
+
+    def send_list(self, names):
+        self.send(f"LIST {len(names)}")
+        for n in names:
+            self.send("ITEM " + n[:16])           # 16x2 LCD 는 한 줄 16글자, 영문만 표시됨
+        self.send("END")
+
+    def read_selection(self):
+        """버튼으로 고른 번호(0부터) 또는 None. 최대 0.2초만 기다림"""
+        line = self.ser.readline().decode(errors="ignore").strip()
+        if line.startswith("SEL ") and line[4:].isdigit():
+            return int(line[4:]) - 1
+        return None
+
+    def choose(self, names):
+        self.send_list(names)
+        print("LCD 에서 물체를 고르세요 (위/아래 버튼, 선택 버튼)")
+        while True:
+            k = self.read_selection()
+            if k is not None and 0 <= k < len(names):
+                return k
+
+    def close(self):
+        self.ser.close()
+
+
+def choose_in_terminal(names):
+    for i, n in enumerate(names, 1):
+        print(f"  {i}. {n}")
+    while True:
+        s = input("그릴 물체 번호: ").strip()
+        if s.isdigit() and 1 <= int(s) <= len(names):
+            return int(s) - 1
+
+
 # ======================= 4. 외곽선 뽑기 =======================
 def extract_paths(img, mask, detail=False, ink=None, mode=None):
     """픽셀 좌표 선 목록. 각 원소는 (Nx2 배열, 닫힌선 여부)
@@ -695,3 +752,80 @@ def send_to_grbl(lines, port, on_progress=None, baud=115200):
                     on_progress(pct)
 
 
+# ======================= 실행 =======================
+def main():
+    ap = argparse.ArgumentParser(description="물체 인식 → 선택 → 외곽선 그리기")
+    ap.add_argument("photo", nargs="?", help="사진 파일")
+    ap.add_argument("--camera", type=int, help="웹캠 번호 (보통 0)")
+    ap.add_argument("--lcd", help="LCD 아두이노 포트 (예: COM4)")
+    ap.add_argument("--grbl", help="플로터 아두이노 포트 (예: COM3, /dev/cu.usbmodem1101, auto)")
+    ap.add_argument("--pick", type=int, help="물체 번호 바로 지정 (1부터)")
+    ap.add_argument("--outline-only", action="store_true", help="바깥 외곽선만 (눈·입 같은 안쪽 선 빼기)")
+    ap.add_argument("--color", action="store_true", help="색 영역별 경계선으로 그리기")
+    ap.add_argument("--detail", action="store_true", help=argparse.SUPPRESS)  # 예전 옵션 (이제 기본)
+    ap.add_argument("--out", default="out", help="결과 저장 폴더")
+    a = ap.parse_args()
+    if a.photo is None and a.camera is None:
+        ap.error("사진 파일이나 --camera 중 하나는 필요함")
+
+    os.makedirs(a.out, exist_ok=True)
+    lcd = LcdPanel(a.lcd) if a.lcd else None
+    try:
+        if lcd:
+            lcd.message("Detecting...")
+        img = load_image(a.photo, a.camera)
+        items = detect_objects(img)
+        save_detections(img, items, os.path.join(a.out, "detected.png"))
+        names = [o["name"] for o in items]
+        print(f"인식된 물체 {len(items)}개: {', '.join(names)}  (확인: {a.out}/detected.png)")
+
+        if a.pick:
+            k = min(max(a.pick, 1), len(items)) - 1
+        elif lcd:
+            k = lcd.choose(names)
+        else:
+            k = choose_in_terminal(names)
+        obj = items[k]
+        print(f"선택: {k + 1}. {obj['name']}")
+
+        mode = "color" if a.color else ("outline" if a.outline_only else "detail")
+        paths = order_paths(to_mm(extract_paths(img, obj["mask"], ink=obj.get("ink"), mode=mode)))
+        if not paths:
+            raise RuntimeError("그릴 선이 없음 (물체가 너무 작거나 마스크가 비었음)")
+        gcode = make_gcode(paths)
+
+        tag = obj["name"].replace(" ", "_")
+        gpath = os.path.join(a.out, f"{tag}.gcode")
+        with open(gpath, "w") as f:
+            f.write("\n".join(gcode) + "\n")
+        cv2.imwrite(os.path.join(a.out, f"{tag}_mask.png"), obj["mask"])
+        if mode == "color":
+            n = save_color_preview(img, obj["mask"], os.path.join(a.out, f"{tag}_colors.png"))
+            print(f"색 {n}가지로 나눔 → {tag}_colors.png")
+        save_preview(paths, os.path.join(a.out, f"{tag}_preview.png"))
+        L = path_length(paths)
+        minutes = math.ceil(L / DRAW_SPEED + len(paths) * 0.02)
+        print(f"선 {len(paths)}개, 총 {L / 1000:.2f} m, 예상 약 {minutes}분 → {gpath}")
+
+        if a.grbl:
+            a.grbl = find_port(a.grbl)
+            if lcd:
+                lcd.message(obj["name"], "Drawing 0%")
+            send_to_grbl(gcode, a.grbl,
+                         on_progress=(lambda p: lcd.message(obj["name"], f"Drawing {p}%")) if lcd else None)
+            print("그리기 완료")
+            if lcd:
+                lcd.message(obj["name"], "Done!")
+        elif lcd:
+            lcd.message(obj["name"], "G-code saved")
+    except Exception as e:
+        if lcd:
+            lcd.message("Error", str(e)[:16])
+        raise
+    finally:
+        if lcd:
+            lcd.close()
+
+
+if __name__ == "__main__":
+    main()
