@@ -5,7 +5,7 @@
   <id>.jpg           카드용 작은 그림
   index.json         카드 목록 (이름, 갈래, 방식별 예상 시간)
 
-맥에서 돌리면 대상 분리가 Apple Vision 이라 서버(BiRefNet)보다 깔끔하다.
+맥에서 돌리면 대상 분리가 Apple Vision 이라 서버(U²-Net)보다 깔끔하다.
 실행: python tools/make_presets.py
 """
 import json

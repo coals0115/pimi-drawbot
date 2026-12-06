@@ -174,11 +174,12 @@ async function upload(file) {
     setBusy(false);
   }
 }
-$("file").onchange = e => upload(e.target.files[0]);
+$("file").onchange = e => { upload(e.target.files[0]); e.target.value = ""; };   // 같은 파일을 다시 골라도 되게
 const drop = $("drop");
 ["dragenter", "dragover"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
 ["dragleave", "drop"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove("over"); }));
 drop.addEventListener("drop", e => upload(e.dataTransfer.files[0]));
+["dragover", "drop"].forEach(t => window.addEventListener(t, e => e.preventDefault()));   // 칸 밖에 놓아도 브라우저가 파일로 넘어가지 않게
 document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = () => {
   refreshPresetTimes();
   if (!sel || busy) return;
@@ -187,14 +188,18 @@ document.querySelectorAll("input[name=mode]").forEach(r => r.onchange = () => {
 
 // ---------- 결과 보여 주기 ----------
 function show(r) {
-  result = r; player = null;
+  result = r; player = null; lastStatus = null;   // 새 재생의 첫 상태가 문구에 반영되게
   $("det").src = r.detected; $("det").classList.remove("hide");
   setMsg(`준비됐어요. 실제 기계로 약 ${fmt(r.info.seconds)}`, "ok");
   $("nums").innerHTML = `<span>선 <b>${r.info.lines}</b>개</span><span>길이 <b>${r.info.length_m}</b> m</span><span>${KIND[r.info.kind] || ""}</span>`;
   $("fill").style.width = "0%";
   sizeCanvas(); draw(); updateButtons();
 }
-function setBusy(b) { busy = b; refreshPresetTimes(); drop.style.opacity = b ? .5 : 1; drop.style.pointerEvents = b ? "none" : ""; updateButtons(); }
+function setBusy(b) {
+  busy = b; refreshPresetTimes(); drop.style.opacity = b ? .5 : 1; drop.style.pointerEvents = b ? "none" : "";
+  document.querySelectorAll("input[name=mode]").forEach(r => r.disabled = b);   // 처리 중 방식이 바뀌어 화면과 결과가 어긋나지 않게
+  updateButtons();
+}
 
 // ---------- 재생 ----------
 $("start").onclick = () => { player = new Player(result, { speed: +$("speed").value }); player.start(performance.now()); updateButtons(); };

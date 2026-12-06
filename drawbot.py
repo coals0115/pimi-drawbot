@@ -5,7 +5,7 @@
   1. 사진 불러오기 (파일 또는 웹캠)
   2. 그릴 대상 떼어 내기 (segment.py, 종류 무관 전경 분리. DRAWBOT_DETECT=yolo 면 YOLO 80종)
   3. 선 뽑기: 테두리 있는 캐릭터는 테두리 가운데 한 줄, 실사 사진은 선화 모델(lineart.py), 그 밖은 색 경계
-  4. 종이(mm) 좌표로 바꾸고, 선을 합치고 그리는 순서를 다듬는다 (vpype)
+  4. 종이(mm) 좌표로 바꾸고, 선을 합치고 그리는 순서를 다듬는다 (merge_lines, two_opt)
   5. G-code 저장 + 미리보기 + 예상 시간
   6. --grbl 을 주면 플로터로 보내 그린다 (grbl.py: 진행률, Ctrl+C 로 취소)
 
@@ -706,7 +706,11 @@ def merge_lines(paths, tol):
 
 def two_opt(paths, passes=250):
     """그리는 순서를 two-opt 로 다듬어 펜 든 이동을 줄인다. 선 방향 뒤집기도 함께 본다.
-    vpype(MIT) operations.py 의 linesort --two-opt 와 같은 방식(끝점 배열의 구간을 뒤집어 보기)이다"""
+
+    vpype vpype_cli/operations.py 의 linesort --two-opt 구현을 옮겨 왔다:
+      vpype — https://github.com/abey79/vpype
+      Copyright (c) 2019-2022 Antoine Beyeler & Contributors
+      MIT License (전문: https://github.com/abey79/vpype/blob/master/LICENSE)"""
     n = len(paths)
     if n < 3:
         return list(paths)
