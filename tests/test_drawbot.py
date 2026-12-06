@@ -140,3 +140,25 @@ def test_short_path_touching_others_survives_mm_filter():
     lonely = np.array([[100.0, 100], [101, 100]])         # 1mm, 혼자
     kept = db.drop_lonely_short([long_a, short_b, lonely], 3.0)
     assert len(kept) == 2 and any(np.allclose(k, short_b) for k in kept)
+
+
+def test_smooth_small_closed_loop_keeps_order():
+    """점이 몇 개 안 되는 작은 고리도 점 순서가 섞이지 않는다 (예전: 비스듬한 선이 그어짐)"""
+    t = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+    p = np.c_[np.cos(t), np.sin(t)].astype(np.float32) * 3 + 50
+    q = db.smooth(p, True, 4.0)
+    assert len(q) == len(p)
+    assert np.linalg.norm(np.diff(q, axis=0), axis=1).max() < 3.0
+
+
+def test_solid_ink_fills_thick_line_and_keeps_thin_line():
+    """굵은 선은 속을 채워 여러 겹으로, 펜보다 가는 선은 가운데 한 줄로"""
+    import cv2
+    ink = np.zeros((800, 800), np.uint8)
+    cv2.circle(ink, (300, 400), 200, 255, 20)          # 굵은 고리 (종이에서 약 4mm 굵기)
+    cv2.line(ink, (600, 100), (750, 700), 255, 1)       # 가는 선
+    paths = db.solid_ink_paths(ink)
+    closed = [p for p, c in paths if c]
+    opened = [p for p, c in paths if not c]
+    assert len(closed) >= 6                             # 고리 안팎 테두리 + 속 채움 여러 겹
+    assert opened and max(len(p) for p in opened) > 100  # 가는 선은 한 줄로 남는다

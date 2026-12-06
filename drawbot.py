@@ -364,11 +364,11 @@ def extract_paths(img, mask, detail=False, ink=None, mode=None, kind=None):
     if mode == "color":
         labels, _ = color_regions(img, mask)
         return region_borders(labels)
-    if ink is not None:                          # 선 그림: 선 가운데를 그대로 따라감
+    if ink is not None:                          # 선 그림: 원본 선 굵기 그대로 채워 그린다 (가는 선은 가운데 한 줄)
         if not detail:
             cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
             return [(c[:, 0, :], True) for c in cnts if cv2.contourArea(c) > 0.002 * mask.size]
-        return lineart_paths(ink)
+        return solid_ink_paths(ink)
     if detail and kind == "photo" and os.environ.get("DRAWBOT_PHOTO", "lineart") == "lineart":
         import lineart
         if lineart.available():
@@ -522,6 +522,62 @@ def round_blob(comp, max_aspect=2.0):
         return False
     (_, _), (w, h), _ = cv2.minAreaRect(max(cnts, key=cv2.contourArea))
     return max(w, h) <= max_aspect * max(min(w, h), 1.0)
+
+
+SOLID_UPSCALE = 4             # 꽉 찬 선: 선 영역을 이만큼 키우고 흐려 픽셀 계단을 없앤 뒤 딴다
+
+
+def solid_ink_paths(ink, cfg=None):
+    """캐릭터의 진한 선을 원본 굵기 그대로 꽉 채워 그린다 (테두리 → 펜 굵기만큼 안쪽 테두리 → … 반복).
+    가운데 한 줄만 따면 굵은 테두리가 가는 선이 되고 눈 하이라이트·볼 빗금 같은 모양이 단순해졌다.
+    자동 벡터화 도구(vtracer)처럼 선의 테두리만 따면 선마다 이중선이 돼서, 속을 펜으로 채운다.
+    펜 굵기보다 가는 선(채울 속이 없음)은 예전처럼 가운데 한 줄(lineart_paths)로.
+    반환: 픽셀 좌표 선 목록 [(Nx2, 닫힘)]. 종이 배율은 to_mm 과 같은 식으로 미리 계산해 펜 굵기를 픽셀로 바꾼다"""
+    cfg = cfg or CFG
+    pen = float(cfg["pen"].get("width_mm", 0.3) or 0.3)
+    ys, xs = np.nonzero(ink)
+    if not len(xs):
+        return []
+    pw, ph, m = cfg["paper"]["width"], cfg["paper"]["height"], cfg["paper"]["margin"]
+    s = min((pw - 2 * m) / max(xs.max() - xs.min(), 1), (ph - 2 * m) / max(ys.max() - ys.min(), 1))   # mm per px
+    U = SOLID_UPSCALE
+    big = cv2.GaussianBlur(cv2.resize(ink, None, fx=U, fy=U, interpolation=cv2.INTER_LINEAR), (0, 0), U * 1.0)
+    mask = (big > 127).astype(np.uint8)
+    pen_px = pen / s * U                          # 펜 굵기 (키운 그림 픽셀)
+    dist = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+    paths = []
+    drawn = np.zeros(mask.shape, np.uint8)
+    level = pen_px * 0.5                          # 첫 줄은 테두리에서 펜 반 굵기 안쪽 (선 밖으로 안 삐져나가게)
+    while True:
+        band = (dist >= level).astype(np.uint8) * 255
+        if not band.any():
+            break
+        cnts, _ = cv2.findContours(band, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+        for c in cnts:
+            if len(c) < 3:
+                continue
+            p = c[:, 0, :].astype(np.float32)
+            cv2.polylines(drawn, [c], True, 1, max(1, int(round(pen_px * 1.6))))   # 이 줄이 덮는 곳 (넉넉히)
+            paths.append((p / U, True))
+        level += pen_px * 0.9                     # 펜 굵기보다 조금 좁게 → 줄 사이 빈틈 없이
+    # 통째로 펜보다 가는 덩어리(채울 속이 없어 위에서 한 줄도 안 나온 선) → 가운데 한 줄로.
+    # 「채우고 남은 픽셀」로 고르면 굵은 선 가장자리의 얇은 틈까지 잡혀 원본에 없는 비스듬한 선이 그어졌다
+    # 원본 해상도에서 덩어리마다 잰다 (1px 선은 키우고 흐리는 사이에 사라질 수 있어서)
+    src = (ink > 0).astype(np.uint8)
+    n, lab = cv2.connectedComponents(src, connectivity=8)
+    d0 = cv2.distanceTransform(src, cv2.DIST_L2, 5)
+    maxd = np.zeros(n)
+    np.maximum.at(maxd, lab.ravel(), d0.ravel())
+    small = cv2.resize(drawn, (ink.shape[1], ink.shape[0]), interpolation=cv2.INTER_NEAREST)
+    hit = np.zeros(n)
+    np.add.at(hit, lab.ravel(), small.ravel().astype(float))
+    thin_ids = np.nonzero((maxd < pen_px / U * 0.5) | (hit == 0))[0]
+    thin_ids = thin_ids[thin_ids > 0]
+    if len(thin_ids):
+        left = remove_specks(np.isin(lab, thin_ids).astype(np.uint8) * 255)
+        if left.any():
+            paths += lineart_paths(left)
+    return paths
 
 
 def lineart_paths(ink):
@@ -705,7 +761,9 @@ def smooth(p, closed, sigma=None):
     k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
     k /= k.sum()
     if closed:
-        ext = np.concatenate([p[-r:], p, p[:r]])
+        # 고리를 돌아가며 이어 붙인다. p[-r:] 로 자르면 점이 r 개보다 적은 작은 고리(눈 하이라이트)에서
+        # 길이가 어긋나 점 순서가 섞이고, 원본에 없는 비스듬한 선이 그어졌다
+        ext = p[np.arange(-r, n + r) % n]
         return np.column_stack([np.convolve(ext[:, i], k, "valid") for i in range(2)]).astype(np.float32)
     ext = np.concatenate([np.repeat(p[:1], r, 0), p, np.repeat(p[-1:], r, 0)])
     q = np.column_stack([np.convolve(ext[:, i], k, "valid") for i in range(2)]).astype(np.float32)

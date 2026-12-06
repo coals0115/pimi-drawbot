@@ -7,7 +7,7 @@
   "thumb": "presets/bear.jpg",
   "seconds": {
    "photo": 816,
-   "detail": 52,
+   "detail": 783,
    "outline": 24,
    "color": 78
   }
@@ -20,7 +20,7 @@
   "thumb": "presets/cat-line.jpg",
   "seconds": {
    "photo": 657,
-   "detail": 52,
+   "detail": 561,
    "outline": 27,
    "color": 24
   }
@@ -72,7 +72,7 @@
   "thumb": "presets/chiikawa.jpg",
   "seconds": {
    "photo": 3182,
-   "detail": 66,
+   "detail": 354,
    "outline": 25,
    "color": 45
   }
