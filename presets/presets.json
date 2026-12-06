@@ -1,0 +1,44 @@
+[
+  {
+    "id": "bear",
+    "name": "곰 캐릭터",
+    "file": "bear.png",
+    "kind": "character",
+    "credit": "직접 그림 (이 레포, MIT)"
+  },
+  {
+    "id": "cat-line",
+    "name": "고양이 선화",
+    "file": "cat-line.png",
+    "kind": "lineart",
+    "credit": "직접 그림 (이 레포, MIT)"
+  },
+  {
+    "id": "emoji",
+    "name": "3D 곰 이모지",
+    "file": "emoji.png",
+    "kind": "illustration",
+    "credit": "Microsoft Fluent Emoji (MIT) — Bear 3D"
+  },
+  {
+    "id": "astronaut",
+    "name": "우주비행사 사진",
+    "file": "astronaut.png",
+    "kind": "photo",
+    "credit": "NASA (공개 도메인), scikit-image 샘플 astronaut"
+  },
+  {
+    "id": "coffee",
+    "name": "커피잔 사진",
+    "file": "coffee.png",
+    "kind": "photo",
+    "credit": "Rachel Michetti (CC0), scikit-image 샘플 coffee"
+  },
+  {
+    "id": "friends",
+    "name": "친구들 셋",
+    "file": "friends.png",
+    "kind": "character",
+    "credit": "직접 그림 (이 레포, MIT)"
+  }
+]
