@@ -577,3 +577,77 @@ def trace_lines(skel, min_px=12):
     return [(np.array([[x, y] for y, x in ln]), False) for ln in lines if len(ln) >= min_px]
 
 
+# ======================= 5. mm 변환 + 순서 =======================
+def to_mm(paths):
+    """선택한 물체가 종이 여백 안에 꽉 차도록 (비율 유지)"""
+    if not paths:
+        return []
+    pts = np.vstack([p for p, _ in paths]).astype(np.float32)
+    x0, y0 = pts.min(0)
+    x1, y1 = pts.max(0)
+    bw, bh = max(x1 - x0, 1), max(y1 - y0, 1)
+    area_w, area_h = PAPER_W - 2 * MARGIN, PAPER_H - 2 * MARGIN
+    s = min(area_w / bw, area_h / bh)
+    ox = MARGIN + (area_w - bw * s) / 2
+    oy = MARGIN + (area_h - bh * s) / 2
+
+    out = []
+    for p, closed in paths:
+        p = p.astype(np.float32).reshape(-1, 1, 2)
+        if cv2.arcLength(p, closed) * s < MIN_LEN_MM:
+            continue
+        p = cv2.approxPolyDP(p, SIMPLIFY_MM / s, closed)[:, 0, :]
+        if closed:
+            p = np.vstack([p, p[:1]])            # 닫힌 선은 시작점으로 돌아와서 끝냄
+        mm = np.empty_like(p)
+        mm[:, 0] = ox + (p[:, 0] - x0) * s
+        mm[:, 1] = oy + (y1 - p[:, 1]) * s       # 사진 y 는 아래로, 기계 y 는 위로
+        out.append(mm)
+    return out
+
+
+def order_paths(paths):
+    """펜 든 채 이동하는 거리를 줄이도록 가까운 선부터"""
+    remaining, ordered, pos = list(paths), [], np.zeros(2)
+    while remaining:
+        d0 = [np.linalg.norm(p[0] - pos) for p in remaining]
+        d1 = [np.linalg.norm(p[-1] - pos) for p in remaining]
+        i0, i1 = int(np.argmin(d0)), int(np.argmin(d1))
+        if d1[i1] < d0[i0]:
+            p = remaining.pop(i1)[::-1]
+        else:
+            p = remaining.pop(i0)
+        ordered.append(p)
+        pos = p[-1]
+    return ordered
+
+
+# ======================= 6. G-code + 미리보기 =======================
+def make_gcode(paths):
+    g = ["G21", "G90", PEN_UP, "G4 P0.3"]
+    for p in paths:
+        g.append(f"G0 X{p[0][0]:.2f} Y{p[0][1]:.2f}")
+        g += [PEN_DOWN, "G4 P0.2"]               # 펜 내려갈 시간
+        g += [f"G1 X{x:.2f} Y{y:.2f} F{DRAW_SPEED}" for x, y in p[1:]]
+        g += [PEN_UP, "G4 P0.2"]
+    g += ["G0 X0 Y0"]
+    return g
+
+
+def save_preview(paths, out_png):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(figsize=(4.2, 5.94), dpi=150)
+    ax.add_patch(plt.Rectangle((0, 0), PAPER_W, PAPER_H, fill=False, color="0.6"))
+    for p in paths:
+        ax.plot(p[:, 0], p[:, 1], "k-", lw=0.7)
+    ax.set_xlim(-2, PAPER_W + 2); ax.set_ylim(-2, PAPER_H + 2)
+    ax.set_aspect("equal"); ax.axis("off")
+    fig.savefig(out_png, bbox_inches="tight"); plt.close(fig)
+
+
+def path_length(paths):
+    return sum(float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum()) for p in paths)
+
+
