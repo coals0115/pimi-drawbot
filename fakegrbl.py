@@ -213,8 +213,8 @@ class FakeGrbl:
             return "ok"
         if up.startswith("$"):
             return self.dollar(up, gen)
-        if self.state == "Alarm":
-            return "error:9"
+        if self.state in ("Alarm", "Jog"):
+            return "error:9"                     # 위키: 경보·조그 중에는 G-code 가 잠긴다
         try:
             with self.lock:
                 blocks = self.interp.parse(line)
@@ -295,7 +295,9 @@ class FakeGrbl:
             body = up[3:]
             if "F" not in body:
                 return "error:22"
-            jog = motion.Interpreter(pos=self.mpos)
+            with self.lock:                      # 이어지는 조그는 앞 조그가 끝날 자리에서 출발
+                start = self.planner[-1].end if self.planner else (self.cur[0].end if self.cur else self.mpos)
+            jog = motion.Interpreter(pos=list(start))
             jog.wco = list(self.wco)
             try:
                 blocks = jog.parse(body if body.startswith("G") else "G1" + body)

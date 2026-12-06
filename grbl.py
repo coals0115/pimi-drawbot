@@ -205,6 +205,13 @@ class Grbl:
     def wait_idle(self, timeout=120.0):
         return self.wait_state(lambda s: s == "Idle", timeout)
 
+    def finish_jog(self, timeout=60.0):
+        """조그가 끝날 때까지 기다린다. 조그 중에는 G-code(G4 포함)가 잠겨서(error:9) finish_motion 을 못 쓴다"""
+        end = time.time() + 1.0
+        while time.time() < end and self.status["state"] != "Jog":     # 조그가 시작된 상태를 한 번 본다
+            self.wait_status(0.3)
+        return self.wait_state(lambda s: s == "Idle", timeout)
+
     def finish_motion(self, timeout=120.0):
         """보낸 움직임이 실제로 다 끝날 때까지 기다린다.
         위키: G4 P0.01(0보다 큰 기다림)을 넣으면 그 ok 는 앞의 움직임이 다 끝난 뒤에 온다"""

@@ -1,0 +1,70 @@
+"""설정 도우미를 공장 기본값 가짜 GRBL 에 대고 입력을 흉내 내 끝까지 돌려 본다"""
+import builtins
+
+import pytest
+
+import fakegrbl
+import grbl
+import machine
+import setup_grbl
+
+
+@pytest.fixture
+def factory(tmp_path, monkeypatch):
+    monkeypatch.setattr(machine, "PATH", str(tmp_path / "machine.json"))
+    f = fakegrbl.FakeGrbl(speed=50, spindle_restore_delay=0.1)
+    f.start(port=0)
+    g = grbl.Grbl(f.url(), log=lambda *a: None).connect()
+    yield f, g, machine.load()
+    g.close()
+    f.close()
+
+
+def feed(monkeypatch, answers):
+    it = iter(answers)
+    monkeypatch.setattr(builtins, "input", lambda prompt="": next(it))
+
+
+def test_recommended_settings_written(factory, monkeypatch):
+    f, g, cfg = factory
+    feed(monkeypatch, ["y"])
+    setup_grbl.Setup(g, cfg).recommended()
+    assert f.settings[100] == 80 and f.settings[110] == 5000 and f.settings[120] == 500
+
+
+def test_pen_servo_finds_value_and_saves(factory, monkeypatch):
+    f, g, cfg = factory
+    # 방식 servo → 90 시험(안 닿음, 실제로 펜이 안 내려감) → 400 시험(닿음) → M5 충분 → 기다림 0.2
+    feed(monkeypatch, ["servo", "90", "n", "400", "y", "y", "0.2"])
+    setup_grbl.Setup(g, cfg).pen()
+    saved = machine.load()
+    assert saved["pen"]["down_s"] == 400 and saved["pen"]["down_delay"] == 0.2
+
+
+def test_direction_flip_writes_mask(factory, monkeypatch):
+    f, g, cfg = factory
+    feed(monkeypatch, ["y", "n"])            # X 는 맞고 Y 가 반대
+    setup_grbl.Setup(g, cfg).direction()
+    assert f.settings[3] == 2
+
+
+def test_distance_calibration(factory, monkeypatch):
+    f, g, cfg = factory
+    f.settings[110] = f.settings[111] = 5000
+    f.settings[120] = f.settings[121] = 500
+    feed(monkeypatch, ["y", "98", "y", "n"])  # X 를 재니 98mm → 고침, Y 는 건너뜀
+    setup_grbl.Setup(g, cfg).distance()
+    assert f.settings[100] == pytest.approx(250 * 100 / 98, rel=1e-3)
+
+
+def test_origin_jog_and_set(factory, monkeypatch):
+    f, g, cfg = factory
+    f.settings[110] = f.settings[111] = 5000
+    f.settings[120] = f.settings[121] = 500
+    feed(monkeypatch, ["dd", "1", "w", ""])   # 오른쪽 10mm 두 번, 1mm 걸음, 위로 1mm, 여기를 원점
+    setup_grbl.Setup(g, cfg).origin()
+    assert f.mpos[0] == pytest.approx(20) and f.mpos[1] == pytest.approx(1)
+    assert f.wco[:2] == pytest.approx([20, 1])
+    g.wait_status(1.0)
+    g.wait_status(1.0)
+    assert g.status["wpos"][:2] == pytest.approx([0, 0], abs=1e-3)

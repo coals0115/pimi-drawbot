@@ -1,0 +1,282 @@
+"""
+GRBL 처음 설정 도우미 — 조립한 날 이것 하나로 기계를 맞춘다.
+
+  python setup_grbl.py                 # 아두이노 포트 자동으로 찾기
+  python setup_grbl.py --grbl COM3     # 포트 직접
+  python setup_grbl.py --grbl fake     # 가짜 GRBL 로 연습
+
+메뉴 순서대로 하면 된다.
+  1. 상태·설정 보기        $$ 로 지금 설정을 읽는다
+  2. 권장 설정 넣기        스텝/mm·최대 속도·가속·레이저 모드 끔 ($100 $101 $110 $111 $120 $121 $32 $30)
+  3. 펜 맞추기             올림·내림 값을 바꿔 가며 시험하고 machine.json 에 저장
+  4. 축 방향 확인          +X·+Y 로 조금 움직여 보고, 반대로 가면 $3(방향 뒤집기)를 고친다
+  5. 거리 보정             100mm 움직여 자로 잰 값으로 $100·$101 을 고친다
+  6. 종이 원점 맞추기      키로 펜을 종이 왼쪽 아래 모서리에 옮기고 그 자리를 원점(0,0)으로 저장
+  7. 시험 그리기           종이 여백에 네모와 대각선을 그려 크기·방향을 확인하고, 걸린 시간을 잰다
+
+설정 값의 뜻은 GRBL v1.1 위키(Configuration)를 따른다.
+"""
+import argparse
+import time
+
+import numpy as np
+
+import drawbot as db
+import machine
+
+
+def ask(prompt, default=None):
+    s = input(f"{prompt}{f' [{default}]' if default is not None else ''}: ").strip()
+    return s if s else ("" if default is None else str(default))
+
+
+def yes(prompt, default="y"):
+    return ask(prompt + " (y/n)", default).lower().startswith("y")
+
+
+class Setup:
+    def __init__(self, g, cfg):
+        self.g, self.cfg = g, cfg
+
+    # ---------------- 1 ----------------
+    def show(self):
+        g = self.g
+        st = g.status
+        print(f"\n상태 {st['state']}, 위치(작업 좌표) {st.get('wpos')}")
+        if g.alarm or st["state"] == "Alarm":
+            print(f"경보 상태입니다 ({g.alarm}). 원점 스위치가 없으니 $X 로 풀어도 됩니다.")
+            if yes("지금 풀까요?"):
+                g.unlock()
+        s = g.read_settings()
+        names = {100: "X 스텝/mm", 101: "Y 스텝/mm", 110: "X 최대 속도 mm/min", 111: "Y 최대 속도 mm/min",
+                 120: "X 가속 mm/s²", 121: "Y 가속 mm/s²", 30: "최대 S (서보 펜)", 31: "최소 S",
+                 32: "레이저 모드 (서보 펜은 0)", 3: "방향 뒤집기 (1=X, 2=Y, 3=둘 다)", 10: "상태 보고 방식"}
+        for k in sorted(names):
+            if k in s:
+                print(f"  ${k:<4}= {s[k]:<10g} {names[k]}")
+        return s
+
+    # ---------------- 2 ----------------
+    def recommended(self):
+        s = self.g.read_settings()
+        want = {int(k[1:]): float(v) for k, v in self.cfg["grbl"].items()}
+        diff = {k: v for k, v in want.items() if k in s and abs(s[k] - v) > 1e-6}
+        if not diff:
+            print("이미 권장 설정과 같아요.")
+            return
+        print("바꿀 설정 (지금 → 권장):")
+        for k, v in sorted(diff.items()):
+            print(f"  ${k}: {s[k]:g} → {v:g}")
+        if 30 in diff:
+            print("  ※ $30 을 바꾸면 펜 내림 S 값의 뜻도 바뀝니다. 바꾼 뒤 3번(펜 맞추기)을 꼭 다시 하세요.")
+        if yes("넣을까요?"):
+            for k, v in sorted(diff.items()):
+                self.g.command(f"${k}={v:g}")
+                time.sleep(0.05)                  # 위키: EEPROM 쓰는 동안 잠깐 멈춘다
+            print("넣었어요. 스텝/mm($100·$101)는 리셋 뒤 적용될 수 있어요.")
+
+    # ---------------- 3 ----------------
+    def pen(self):
+        p = self.cfg["pen"]
+        print(f"\n지금 펜 방식: {p['mode']}  (servo = M3 S값으로 내림 / z = Z 좌표로 내림)")
+        mode = ask("펜 방식 (servo/z)", p["mode"])
+        if mode not in ("servo", "z"):
+            print("servo 나 z 로 적어 주세요.")
+            return
+        p["mode"] = mode
+        g = self.g
+        if mode == "servo":
+            s = g.read_settings()
+            s30, s31 = s.get(30, 1000), s.get(31, 0)
+            print(f"$30(최대 S) = {s30:g}, $31(최소 S) = {s31:g}")
+            print("  grbl-servo 계열은 S 를 펄스로 바꿀 때 $30-$31 범위를 10칸으로 나눕니다."
+                  f" S 가 {(s30 - s31) / 10:g} 보다 작으면 M5(펜 올림)와 같아 안 내려갈 수 있어요.")
+            while True:
+                g.command("M5")
+                print("펜 올림(M5) 상태입니다.")
+                v = ask("내림 S 값을 넣어 시험 (엔터 = 지금 값, q = 끝)", p["down_s"])
+                if v == "q":
+                    break
+                try:
+                    val = float(v)
+                except ValueError:
+                    continue
+                g.command(f"M3 S{val:g}")
+                if yes(f"M3 S{val:g}: 펜 끝이 종이에 살짝 닿았나요?"):
+                    p["down_s"] = val
+                    break
+            g.command("M5")
+            if not yes("M5 로 펜이 충분히 올라갔나요?"):
+                v = ask("올림 S 값 (M5 대신 M3 S<값>으로 올림)", p["up_s"] or 0)
+                try:
+                    p["up_s"] = float(v)
+                except ValueError:
+                    pass
+        else:
+            while True:
+                up = float(ask("올림 Z (mm)", p["z_up"]))
+                down = float(ask("내림 Z (mm)", p["z_down"]))
+                g.command(f"G0 Z{up:g}")
+                ok_up = yes("펜이 종이에서 떨어졌나요?")
+                g.command(f"G1 Z{down:g} F{p['z_speed']:g}")
+                g.finish_motion()
+                ok_down = yes("펜 끝이 종이에 살짝 닿았나요?")
+                g.command(f"G0 Z{up:g}")
+                if ok_up and ok_down:
+                    p["z_up"], p["z_down"] = up, down
+                    break
+        d = ask("펜이 내려가는 데 기다릴 시간 (초)", p["down_delay"])
+        p["down_delay"] = p["up_delay"] = float(d)
+        machine.save(self.cfg)
+        print(f"machine.json 에 저장했어요: {p}")
+
+    # ---------------- 4 ----------------
+    def direction(self):
+        g = self.g
+        for ln in machine.pen_up_lines(self.cfg):
+            g.command(ln)
+        s = g.read_settings()
+        mask = int(s.get(3, 0))
+        for bit, ax in ((1, "X"), (2, "Y")):
+            g.command(f"G91 G0 {ax}10")
+            g.command("G90")
+            g.finish_motion()
+            q = "오른쪽" if ax == "X" else "위쪽(종이 위쪽, 몸에서 먼 쪽)"
+            if not yes(f"{ax} 를 +10mm 움직였어요. 펜이 {q}으로 갔나요?"):
+                mask ^= bit
+                g.command(f"G91 G0 {ax}-10")
+                g.command("G90")
+                g.finish_motion()                 # 설정($)은 Idle 에서만 된다
+                g.command(f"$3={mask}")
+                print(f"$3={mask} 로 {ax} 방향을 뒤집었어요.")
+            else:
+                g.command(f"G91 G0 {ax}-10")
+                g.command("G90")
+            g.finish_motion()
+
+    # ---------------- 5 ----------------
+    def distance(self):
+        g = self.g
+        for ln in machine.pen_up_lines(self.cfg):
+            g.command(ln)
+        s = g.read_settings()
+        for k, ax in ((100, "X"), (101, "Y")):
+            if not yes(f"{ax} 를 100mm 움직여 잴까요? 펜 아래 공간이 100mm 이상 비어 있어야 해요"):
+                continue
+            g.command(f"G91 G0 {ax}100")
+            g.command("G90")
+            g.finish_motion()
+            got = ask(f"실제로 움직인 거리 (mm, 자로 잰 값)", 100)
+            g.command(f"G91 G0 {ax}-100")
+            g.command("G90")
+            g.finish_motion()
+            try:
+                got = float(got)
+            except ValueError:
+                continue
+            if got > 0 and abs(got - 100) > 0.2:
+                new = s[k] * 100 / got
+                if yes(f"${k}: {s[k]:g} → {new:.3f} 로 고칠까요?"):
+                    g.command(f"${k}={new:.3f}")
+                    self.cfg["grbl"][f"${k}"] = round(new, 3)
+                    machine.save(self.cfg)
+            else:
+                print("거의 정확해요. 그대로 둡니다.")
+
+    # ---------------- 6 ----------------
+    def origin(self):
+        g = self.g
+        for ln in machine.pen_up_lines(self.cfg):
+            g.command(ln)
+        step = 10.0
+        print("\n펜을 종이 왼쪽 아래 모서리로 옮기세요.")
+        print("  a/d = 왼쪽/오른쪽, w/s = 위/아래, 1 = 1mm 걸음, 0 = 10mm 걸음, 5 = 50mm 걸음,")
+        print("  p = 펜 내려 보기, u = 펜 올리기, 엔터만 = 여기를 원점으로, q = 그만두기")
+        while True:
+            pos = g.status.get("wpos")
+            k = ask(f"[걸음 {step:g}mm, 위치 {pos[:2] if pos else '?'}]").lower()
+            moves = {"a": ("X", -1), "d": ("X", 1), "w": ("Y", 1), "s": ("Y", -1)}
+            if k == "":
+                g.command("G10 L20 P1 X0 Y0")     # 지금 자리를 작업 좌표 (0,0) 으로 (위키: G54 는 EEPROM 에 남는다)
+                print("여기를 원점(0,0)으로 저장했어요. 전원을 꺼도 남아요.")
+                return
+            if k == "q":
+                return
+            if k in ("1", "0", "5"):
+                step = {"1": 1.0, "0": 10.0, "5": 50.0}[k]
+            elif k == "p":
+                for ln in machine.pen_down_lines(self.cfg):
+                    g.command(ln)
+            elif k == "u":
+                for ln in machine.pen_up_lines(self.cfg):
+                    g.command(ln)
+            else:
+                for ch in k:                     # "aaa" 처럼 여러 번
+                    if ch in moves:
+                        ax, sgn = moves[ch]
+                        g.command(f"$J=G91 {ax}{sgn * step:g} F3000")
+                g.finish_jog()
+                g.wait_status(1.0)
+
+    # ---------------- 7 ----------------
+    def test_draw(self):
+        pw, ph, m = self.cfg["paper"]["width"], self.cfg["paper"]["height"], self.cfg["paper"]["margin"]
+        box = np.array([[m, m], [pw - m, m], [pw - m, ph - m], [m, ph - m], [m, m]], float)
+        diag = np.array([[m, m], [pw - m, ph - m]], float)
+        paths = [box, diag]
+        gcode = db.make_gcode(paths, self.cfg)
+        est = db.estimate_seconds(gcode, self.cfg)
+        print(f"종이 여백({m}mm)에 네모와 대각선을 그립니다. 예상 {db.fmt_time(est)}. Ctrl+C 로 취소")
+        if not yes("종이를 올려 두었나요? 그릴까요?"):
+            return
+        t0 = time.time()
+        state = db.draw(gcode, self.g, self.cfg)
+        took = time.time() - t0
+        print(f"{state}: 실제 {db.fmt_time(took)} / 예상 {db.fmt_time(est)}")
+        print(f"자로 재 보세요: 네모 가로 {pw - 2 * m}mm, 세로 {ph - 2 * m}mm 이어야 해요. 다르면 5번(거리 보정).")
+
+
+MENU = [
+    ("1", "상태·설정 보기", "show"),
+    ("2", "권장 설정 넣기", "recommended"),
+    ("3", "펜 맞추기", "pen"),
+    ("4", "축 방향 확인", "direction"),
+    ("5", "거리 보정 (100mm 재기)", "distance"),
+    ("6", "종이 원점 맞추기", "origin"),
+    ("7", "시험 그리기", "test_draw"),
+]
+
+
+def run(g, cfg):
+    s = Setup(g, cfg)
+    s.show()
+    while True:
+        print("\n" + "  ".join(f"{k}. {name}" for k, name, _ in MENU) + "  q. 끝")
+        c = ask("번호").lower()
+        if c == "q":
+            return
+        for k, _, fn in MENU:
+            if c == k:
+                try:
+                    getattr(s, fn)()
+                except KeyboardInterrupt:
+                    print("\n그만뒀어요.")
+                except Exception as e:
+                    print(f"오류: {e}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="GRBL 처음 설정 도우미")
+    ap.add_argument("--grbl", default="auto", help="포트 (auto, COM3, /dev/cu.usbmodem…, fake)")
+    ap.add_argument("--fake-speed", type=float, default=5.0)
+    a = ap.parse_args()
+    cfg = machine.load()
+    g = db.open_grbl(a.grbl, a.fake_speed)
+    try:
+        run(g, cfg)
+    finally:
+        g.close()
+
+
+if __name__ == "__main__":
+    main()
