@@ -62,19 +62,31 @@ PRESET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets")
 
 
 def preset_list():
-    """presets/presets.json 목록 [{id, name, file, kind, credit}]"""
-    try:
-        with open(os.path.join(PRESET_DIR, "presets.json"), encoding="utf-8") as f:
-            return json.load(f)
-    except OSError:
-        return []
+    """presets/presets.json 목록 [{id, name, file, kind, credit}].
+    presets/local/presets.json 이 있으면 뒤에 붙인다 — 저작권 그림처럼 이 컴퓨터에서만 쓰고
+    레포·체험판에는 올리지 않는 프리셋용 (presets/local/ 은 git 에서 뺐다)"""
+    out = []
+    for name in ("presets.json", os.path.join("local", "presets.json")):
+        try:
+            with open(os.path.join(PRESET_DIR, name), encoding="utf-8") as f:
+                out += json.load(f)
+        except OSError:
+            pass
+    return out
+
+
+def preset_file(rel):
+    """목록에 있는 프리셋 파일이면 실제 경로, 아니면 None (경로를 바깥으로 못 나가게 목록으로만 찾는다)"""
+    if rel in {p["file"] for p in preset_list()}:
+        return os.path.join(PRESET_DIR, rel)
+    return None
 
 
 def preset_bytes(pid):
-    """프리셋 그림 파일 바이트. 목록에 없는 id 면 None (경로를 바깥으로 못 나가게 목록으로만 찾는다)"""
+    """프리셋 그림 파일 바이트. 목록에 없는 id 면 None"""
     for p in preset_list():
         if p["id"] == pid:
-            with open(os.path.join(PRESET_DIR, p["file"]), "rb") as f:
+            with open(preset_file(p["file"]), "rb") as f:
                 return f.read()
     return None
 
@@ -347,10 +359,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/presets":
             self.send_json(200, [{**p, "thumb": f"/presets/{p['file']}"} for p in preset_list()])
         elif path.startswith("/presets/"):
-            name = os.path.basename(path)
-            if name not in {p["file"] for p in preset_list()}:
+            fp = preset_file(path[len("/presets/"):])
+            if fp is None:
                 return self.send_error(404)
-            with open(os.path.join(PRESET_DIR, name), "rb") as f:
+            with open(fp, "rb") as f:
                 data = f.read()
             self.send_response(200)
             self.send_header("Content-Type", "image/png")

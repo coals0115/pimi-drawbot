@@ -4,6 +4,22 @@ import app
 
 def test_preset_list_and_bytes():
     ids = [p["id"] for p in app.preset_list()]
-    assert ids == ["bear", "cat-line", "emoji", "astronaut", "coffee", "friends"]
+    assert ids[:6] == ["bear", "cat-line", "emoji", "astronaut", "coffee", "friends"]   # 뒤에 이 맥 전용이 붙을 수 있다
     assert app.preset_bytes("bear")[:8] == b"\x89PNG\r\n\x1a\n"
     assert app.preset_bytes("../machine") is None and app.preset_bytes("nope") is None
+
+
+def test_local_presets_added_when_present(tmp_path, monkeypatch):
+    import json
+    import shutil
+    shutil.copytree(app.PRESET_DIR, tmp_path / "presets", ignore=shutil.ignore_patterns("local"))
+    (tmp_path / "presets" / "local").mkdir()
+    (tmp_path / "presets" / "local" / "x.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    (tmp_path / "presets" / "local" / "presets.json").write_text(
+        json.dumps([{"id": "mine", "name": "내 그림", "file": "local/x.png", "kind": "character", "credit": "로컬"}]),
+        encoding="utf-8")
+    monkeypatch.setattr(app, "PRESET_DIR", str(tmp_path / "presets"))
+    ids = [p["id"] for p in app.preset_list()]
+    assert ids[-1] == "mine" and len(ids) == 7
+    assert app.preset_bytes("mine").startswith(b"\x89PNG")
+    assert app.preset_file("local/x.png") and app.preset_file("x.png") is None
