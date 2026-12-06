@@ -651,3 +651,47 @@ def path_length(paths):
     return sum(float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum()) for p in paths)
 
 
+# ======================= 7. 플로터로 전송 =======================
+_BOARD_WORDS = ("arduino", "usbmodem", "ch340", "ch34", "wchusbserial", "usb-serial", "usbserial", "cp210")
+
+
+def find_port(port):
+    """'auto' 면 아두이노로 보이는 시리얼 포트를 찾아 이름을 돌려준다 (윈도 COM3 / 맥 /dev/cu.usbmodem…).
+    그 밖의 값은 그대로 돌려준다."""
+    if port != "auto":
+        return port
+    from serial.tools import list_ports
+    ports = list(list_ports.comports())
+    cand = [p for p in ports if any(w in f"{p.device} {p.description} {p.hwid}".lower() for w in _BOARD_WORDS)]
+    if len(cand) == 1:
+        print(f"아두이노 포트 자동 선택: {cand[0].device} ({cand[0].description})")
+        return cand[0].device
+    listing = "\n".join(f"  {p.device}  {p.description}" for p in ports) or "  (연결된 시리얼 포트 없음)"
+    raise SystemExit(("아두이노로 보이는 포트가 여러 개예요" if cand else "아두이노 포트를 못 찾았어요")
+                     + ". --grbl 에 직접 적어 주세요.\n" + listing)
+
+
+def send_to_grbl(lines, port, on_progress=None, baud=115200):
+    """한 줄 보내고 'ok' 받으면 다음 줄"""
+    import serial
+    with serial.Serial(port, baud, timeout=5) as ser:
+        ser.write(b"\r\n\r\n")
+        time.sleep(2)
+        ser.reset_input_buffer()
+        last_pct = -1
+        for i, line in enumerate(lines, 1):
+            ser.write((line + "\n").encode())
+            while True:
+                resp = ser.readline().decode(errors="ignore").strip()
+                if resp == "ok":
+                    break
+                if resp.startswith(("error", "ALARM")):
+                    raise RuntimeError(f"{i}번째 줄 '{line}' 에서 GRBL 오류: {resp}")
+            pct = i * 100 // len(lines)
+            if pct != last_pct and pct % 5 == 0:
+                last_pct = pct
+                print(f"  그리는 중 {pct}%")
+                if on_progress:
+                    on_progress(pct)
+
+

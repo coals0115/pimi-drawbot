@@ -1,6 +1,7 @@
 opencv-python
 numpy
 matplotlib
+pyserial
 pillow
 torch
 torchvision
