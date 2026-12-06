@@ -23,3 +23,17 @@ def test_local_presets_added_when_present(tmp_path, monkeypatch):
     assert ids[-1] == "mine" and len(ids) == 7
     assert app.preset_bytes("mine").startswith(b"\x89PNG")
     assert app.preset_file("local/x.png") and app.preset_file("x.png") is None
+
+
+def test_svg_upload_draws_svg_lines(tmp_path, monkeypatch):
+    """SVG 를 올리면 대상 찾기 없이 SVG 선으로 바로 준비 상태가 된다"""
+    import time
+    monkeypatch.setattr(app, "OUT", str(tmp_path))
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="none" stroke="black"/></svg>'
+    app.S["state"] = "idle"
+    code, r = app.handle_upload(svg)
+    assert code == 200
+    t0 = time.time()
+    while app.S["state"] not in ("ready", "error") and time.time() - t0 < 20:
+        time.sleep(0.05)
+    assert app.S["state"] == "ready" and app.S["info"]["kind"] == "vector"

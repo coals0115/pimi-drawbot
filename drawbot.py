@@ -689,7 +689,8 @@ def drop_lonely_short(paths, min_len, touch=0.6):
     return keep
 
 
-SMOOTH_PX = 1.5               # 픽셀 계단을 펴는 정도 (가우시안 σ, 픽셀). 펜 굵기보다 훨씬 작다
+SMOOTH_PX = 4.0               # 픽셀 계단을 펴는 정도 (가우시안 σ, 처리 크기 800-1024px 기준). 1.5 는 작은 원본(치이카와 270px)을
+                              # 키운 계단이 남아 곡선이 꺾인 직선 토막이 됐다. 4.0 은 매끈하고 볼 빗금·눈은 남았다(프리셋 6장 비교)
 
 
 def smooth(p, closed, sigma=None):
@@ -998,28 +999,33 @@ def is_svg(data):
 def svg_paths(data, samples=1500):
     """SVG 안의 선을 그대로 점 목록으로 (svgelements, MIT). 픽셀에서 선을 찾지 않으니 그린 그대로 깔끔하다.
     변환(transform)·viewBox 를 적용하고, 선도 칠도 없는(보이지 않는) 도형은 뺀다.
+    SVG 는 도형을 차례로 겹쳐 쌓으므로, 뒤에 오는 칠한 도형에 가려진 선 구간은 그리지 않는다
+    (곰 이모지에서 얼굴 뒤 귀 동그라미가 얼굴 위로 다 그려졌다).
     반환: [(Nx2 배열 SVG 좌표(y 아래로), 닫힌선 여부)]"""
     from io import BytesIO
     from svgelements import SVG, Close, Path, Shape
     root = SVG.parse(BytesIO(data), reify=True)
-    shapes = []
+    visible = lambda c: c is not None and str(c).lower() not in ("none", "transparent") and getattr(c, "alpha", 255) != 0
+    shapes = []                                   # (Path, 칠했나)
     for el in root.elements():
         if not isinstance(el, Shape):
             continue
-        visible = lambda c: c is not None and str(c).lower() not in ("none", "transparent") and getattr(c, "alpha", 255) != 0
         if not (visible(el.stroke) or visible(el.fill)):
             continue
         path = Path(el)
         path.reify()
         if len(path):
-            shapes.append(path)
+            shapes.append((path, visible(el.fill)))
     if not shapes:
         return []
-    boxes = np.array([sh.bbox() for sh in shapes if sh.bbox() is not None])
-    size = max(float(boxes[:, 2].max() - boxes[:, 0].min()), float(boxes[:, 3].max() - boxes[:, 1].min()), 1e-6)
+    boxes = np.array([b for b in (sh.bbox() for sh, _ in shapes) if b is not None])
+    bx0, by0 = float(boxes[:, 0].min()), float(boxes[:, 1].min())
+    size = max(float(boxes[:, 2].max()) - bx0, float(boxes[:, 3].max()) - by0, 1e-6)
     step = size / samples                         # 그림 크기의 1/1500 간격으로 점을 찍는다
-    out = []
-    for sh in shapes:
+    # 도형마다 서브패스 점들
+    per = []
+    for sh, filled in shapes:
+        subs = []
         for sub in sh.as_subpaths():
             sp = Path(sub)
             L = sp.length()
@@ -1029,12 +1035,58 @@ def svg_paths(data, samples=1500):
             pts = sp.npoint(np.linspace(0, 1, n))
             arr = np.array([[float(q[0]), float(q[1])] for q in pts])
             closed = isinstance(list(sub)[-1], Close) or np.linalg.norm(arr[0] - arr[-1]) < step
-            out.append((arr, closed))
+            subs.append((arr, closed))
+        per.append((subs, filled))
+    # 가림 판정: 앞(뒤에 오는) 칠한 도형들을 래스터 한 장에 쌓아 가며, 그 안에 든 점은 끊는다
+    G = 2000.0 / size                             # 래스터 배율 (긴 변 2000px)
+    W, H = int((float(boxes[:, 2].max()) - bx0) * G) + 4, int((float(boxes[:, 3].max()) - by0) * G) + 4
+    cover = np.zeros((H, W), np.uint8)
+    out = []
+    for subs, filled in reversed(per):
+        inner = cv2.erode(cover, np.ones((5, 5), np.uint8))   # 경계에 딱 붙은 선은 남긴다
+        for arr, closed in subs:
+            ij = np.clip(np.round((arr - [bx0, by0]) * G).astype(int) + 2, 0, [W - 1, H - 1])
+            hidden = inner[ij[:, 1], ij[:, 0]] > 0
+            if not hidden.any():
+                out.append((arr, closed))
+                continue
+            if closed and not hidden[0] and not hidden[-1]:     # 닫힌 선이 가운데서 끊기면 처음·끝 조각을 잇는다
+                k = int(np.argmax(hidden))
+                arr, hidden = np.roll(arr[:-1], -k, 0), np.roll(hidden[:-1], -k)
+            run = []
+            for pt, hd in zip(arr, hidden):
+                if hd:
+                    if len(run) > 1:
+                        out.append((np.array(run), False))
+                    run = []
+                else:
+                    run.append(pt)
+            if len(run) > 1:
+                out.append((np.array(run), False))
+        if filled:
+            polys = [np.round((a - [bx0, by0]) * G).astype(np.int32) + 2 for a, _ in subs if len(a) > 2]
+            if polys:
+                layer = np.zeros_like(cover)
+                cv2.fillPoly(layer, polys, 255)               # 구멍(도넛)은 짝홀 규칙으로 빈다
+                cover |= layer
+    out.reverse()                                 # 원래 그리는 순서로
     return out
 
 
-def result_json_svg(data, cfg=None):
-    """SVG → 웹 체험판·시연판이 쓰는 결과. 대상 분리·선 찾기를 건너뛰고 SVG 의 선을 그대로 쓴다"""
+def svg_preview(raw, side=480):
+    """SVG 선을 흰 바탕에 그린 작은 그림 (BGR)"""
+    pts = np.vstack([p for p, _ in raw])
+    x0, y0 = pts.min(0)
+    sc = (side - 20) / max(float((pts.max(0) - pts.min(0)).max()), 1e-6)
+    canvas = np.full((side, side, 3), 255, np.uint8)
+    for p, closed in raw:
+        q = ((p - [x0, y0]) * sc + 10).astype(np.int32)
+        cv2.polylines(canvas, [q], closed, (30, 30, 30), 2, cv2.LINE_AA)
+    return canvas
+
+
+def build_svg(data, cfg=None):
+    """SVG → (mm 선 목록, G-code, 정보, SVG 좌표 선). 대상 분리·선 찾기를 건너뛰고 SVG 의 선을 그대로 쓴다"""
     cfg = cfg or CFG
     raw = svg_paths(data)
     mm = to_mm(raw, cfg)
@@ -1042,25 +1094,27 @@ def result_json_svg(data, cfg=None):
         raise RuntimeError("그릴 선이 없음 (SVG 안에 보이는 선이나 도형이 없음)")
     paths = optimize(mm)
     gcode = make_gcode(paths, cfg)
-    # 미리보기: SVG 선을 흰 바탕에
-    pts = np.vstack([p for p, _ in raw])
-    x0, y0 = pts.min(0)
-    sc = 460 / max(float((pts.max(0) - pts.min(0)).max()), 1e-6)
-    canvas = np.full((480, 480, 3), 255, np.uint8)
-    for p, closed in raw:
-        q = ((p - [x0, y0]) * sc + 10).astype(np.int32)
-        cv2.polylines(canvas, [q], closed, (30, 30, 30), 2, cv2.LINE_AA)
+    sec = estimate_seconds(gcode, cfg)
+    info = {"lines": len(paths), "length_m": path_length(paths) / 1000, "pen_up_m": pen_up_length(paths) / 1000,
+            "seconds": sec, "lines_before": len(paths), "pen_up_before_m": pen_up_length(paths) / 1000, "seconds_before": sec}
+    return paths, gcode, info, raw
+
+
+def result_json_svg(data, cfg=None):
+    """SVG → 웹 체험판이 쓰는 결과 (result_json 과 같은 모양, kind vector)"""
+    cfg = cfg or CFG
+    paths, gcode, info, raw = build_svg(data, cfg)
     import base64
-    ok, buf = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    ok, buf = cv2.imencode(".jpg", svg_preview(raw), [cv2.IMWRITE_JPEG_QUALITY, 85])
     return {
+        "mode": "svg",
         "info": {"lines": len(paths), "length_m": round(path_length(paths) / 1000, 2),
-                 "seconds": round(estimate_seconds(gcode, cfg)), "kind": "vector"},
+                 "seconds": round(info["seconds"]), "kind": "vector"},
         "paper": [cfg["paper"]["width"], cfg["paper"]["height"]],
         "paths": [[[round(float(x), 2), round(float(y), 2)] for x, y in p] for p in paths],
         "timeline": timeline(gcode, cfg),
         "travel_mm_s": cfg["speed"]["travel"] / 60.0,
         "detected": "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode(),
-        "gcode": gcode,
     }
 
 

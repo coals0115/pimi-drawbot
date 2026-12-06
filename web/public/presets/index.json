@@ -7,9 +7,9 @@
   "thumb": "presets/bear.jpg",
   "seconds": {
    "photo": 816,
-   "detail": 54,
-   "outline": 27,
-   "color": 84
+   "detail": 52,
+   "outline": 24,
+   "color": 78
   }
  },
  {
@@ -20,9 +20,9 @@
   "thumb": "presets/cat-line.jpg",
   "seconds": {
    "photo": 657,
-   "detail": 54,
-   "outline": 28,
-   "color": 25
+   "detail": 52,
+   "outline": 27,
+   "color": 24
   }
  },
  {
@@ -33,9 +33,9 @@
   "thumb": "presets/emoji.jpg",
   "seconds": {
    "photo": 4072,
-   "detail": 46,
-   "outline": 20,
-   "color": 42
+   "detail": 44,
+   "outline": 18,
+   "color": 39
   }
  },
  {
@@ -46,9 +46,9 @@
   "thumb": "presets/astronaut.jpg",
   "seconds": {
    "photo": 5067,
-   "detail": 285,
-   "outline": 22,
-   "color": 120
+   "detail": 254,
+   "outline": 21,
+   "color": 111
   }
  },
  {
@@ -59,9 +59,9 @@
   "thumb": "presets/coffee.jpg",
   "seconds": {
    "photo": 3653,
-   "detail": 166,
-   "outline": 19,
-   "color": 73
+   "detail": 150,
+   "outline": 18,
+   "color": 67
   }
  },
  {
@@ -72,9 +72,9 @@
   "thumb": "presets/chiikawa.jpg",
   "seconds": {
    "photo": 3182,
-   "detail": 70,
-   "outline": 28,
-   "color": 48
+   "detail": 66,
+   "outline": 25,
+   "color": 45
   }
  }
 ]

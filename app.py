@@ -96,6 +96,20 @@ def handle_upload(data):
     with lock:
         if S["state"] in BUSY:
             return 409, {"error": "지금 처리 중이에요. 끝나고 다시 올려 주세요."}
+    if db.is_svg(data):                       # SVG: 대상 찾기 없이 선을 그대로
+        try:
+            raw = db.svg_paths(data)
+        except Exception as e:
+            return 400, {"error": f"SVG 파일을 읽지 못했어요: {e}"}
+        if not raw:
+            return 400, {"error": "SVG 안에 그릴 선이 없어요"}
+        db.cv2.imwrite(os.path.join(OUT, "detected.png"), db.svg_preview(raw))
+        work["img"], work["items"] = None, [{"name": "SVG", "conf": 1.0, "kind": "vector", "svg": data}]
+        update(state="detected", msg="SVG 의 선을 그대로 그려요", items=[{"name": "SVG", "conf": 1.0, "kind": "vector"}],
+               selected=None, detected=f"/out/detected.png?v={time.time():.0f}", paths=None, gcode=None, colors=None,
+               info=None, job=None)
+        select(0, S["mode"])
+        return 200, {"ok": True}
     img = db.decode_image(data)
     if img is None:
         return 400, {"error": "사진 파일을 읽지 못했어요 (jpg, png 등)"}
@@ -134,8 +148,12 @@ def select(k, mode=None):
 def build_job(k):
     obj = work["items"][k]
     try:
-        mode = db.resolve_mode(S["mode"], obj)      # 자동이면 사진/그림에 맞춰
-        paths, gcode, info = db.build(work["img"], obj, mode)
+        if obj.get("svg") is not None:            # SVG: 방식과 상관없이 선을 그대로
+            mode = "svg"
+            paths, gcode, info, _ = db.build_svg(obj["svg"])
+        else:
+            mode = db.resolve_mode(S["mode"], obj)      # 자동이면 사진/그림에 맞춰
+            paths, gcode, info = db.build(work["img"], obj, mode)
         tag = obj["name"].replace(" ", "_")
         with open(os.path.join(OUT, f"{tag}.gcode"), "w") as f:
             f.write("\n".join(gcode) + "\n")
@@ -502,7 +520,7 @@ PAGE = r"""<!doctype html>
       <h2>1. 그림 올리기</h2>
       <div class="presets" id="presets"></div>
       <label class="drop" id="drop">
-        <input type="file" id="file" accept="image/*" hidden>
+        <input type="file" id="file" accept="image/*,.svg" hidden>
         <b>파일 선택</b> 또는 여기로 끌어다 놓기
       </label>
       <img id="det" class="hide" alt="찾은 대상">
@@ -589,7 +607,7 @@ $('connect').onclick = () => post('/api/connect').then(poll);
 $('again').onclick = async () => { await post('/api/reset'); $('file').value = ''; poll(); };
 
 function fmt(s) { s = Math.max(0, Math.round(s)); return s >= 60 ? `${Math.floor(s/60)}분 ${String(s%60).padStart(2,'0')}초` : `${s}초`; }
-const KIND = { character:'테두리 있는 캐릭터', lineart:'선 그림', illustration:'그림', photo:'실사 사진' };
+const KIND = { vector:"SVG 그대로", character:"테두리 있는 캐릭터", lineart:'선 그림', illustration:'그림', photo:'실사 사진' };
 
 // ---------- 종이 그림 ----------
 const cv = $('cv'), ctx = cv.getContext('2d');

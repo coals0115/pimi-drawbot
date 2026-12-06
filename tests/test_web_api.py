@@ -101,3 +101,11 @@ def test_auto_mode_picks_by_kind():
     char = open(os.path.join(ROOT, "presets", "bear.png"), "rb").read()
     assert web.process_bytes(photo, "auto")[1]["mode"] == "photo"      # 실사 → 사진 그대로
     assert web.process_bytes(char, "auto")[1]["mode"] == "detail"      # 캐릭터 → 선 따기
+
+
+def test_process_svg():
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="10" width="80" height="50" fill="none" stroke="black"/></svg>'
+    code, r = web.process_bytes(svg, "auto")
+    assert code == 200 and r["info"]["kind"] == "vector" and r["mode"] == "svg" and r["paths"]
+    code, r = web.process_bytes(b'<svg xmlns="http://www.w3.org/2000/svg"></svg>', "auto")
+    assert code == 400

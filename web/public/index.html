@@ -58,7 +58,7 @@
       <h2>1. 그림 고르기</h2>
       <div class="presets" id="presets"></div>
       <label class="drop" id="drop">
-        <input type="file" id="file" accept="image/*" hidden>
+        <input type="file" id="file" accept="image/*,.svg" hidden>
         <b>내 그림 올리기</b> 또는 끌어다 놓기<br><small>처리에 10-20초쯤 걸려요</small>
       </label>
       <img id="det" class="hide" alt="찾은 대상">
@@ -99,7 +99,7 @@
 import { Player } from "./player.js";
 
 const $ = id => document.getElementById(id);
-const KIND = { character: "테두리 있는 캐릭터", lineart: "선 그림", illustration: "그림", photo: "실사 사진" };
+const KIND = { vector: "SVG 그대로", character: "테두리 있는 캐릭터", lineart: "선 그림", illustration: "그림", photo: "실사 사진" };
 let presets = [], current = null, result = null, player = null, busy = false, sel = null, gen = 0;
 
 function fmt(s) { s = Math.max(0, Math.round(s)); return s >= 60 ? `${Math.floor(s / 60)}분 ${String(s % 60).padStart(2, "0")}초` : `${s}초`; }
@@ -158,13 +158,16 @@ async function upload(file) {
   const t0 = performance.now();
   const timer = setInterval(() => setMsg(`그림 처리 중... ${Math.round((performance.now() - t0) / 1000)}초 (보통 10-20초)`, "busy"), 500);
   try {
-    let blob;
-    try { blob = await shrink(file); } catch (e) { throw new Error("사진 파일을 읽지 못했어요 (jpg, png 등)"); }
+    let blob, type = "image/jpeg";
+    if (file.type === "image/svg+xml" || /\.svg$/i.test(file.name)) { blob = file; type = "image/svg+xml"; }   // SVG 는 줄이지 않고 그대로 (선을 그대로 그린다)
+    else {
+      try { blob = await shrink(file); } catch (e) { throw new Error("사진 파일을 읽지 못했어요 (jpg, png, svg 등)"); }
+    }
     const ctrl = new AbortController();
     const kill = setTimeout(() => ctrl.abort(), 310000);
     // 형식을 꼭 밝힌다: 없으면 Vercel 이 폼 데이터로 읽다가 BAD_REQUEST 를 낼 수 있다
     const r = await fetch(`api/process?mode=${mode()}`, { method: "POST", body: blob, signal: ctrl.signal,
-                                                          headers: { "Content-Type": "image/jpeg" } });
+                                                          headers: { "Content-Type": type } });
     clearTimeout(kill);
     let j = {};
     try { j = await r.json(); } catch (e) {}

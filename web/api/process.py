@@ -32,6 +32,15 @@ def process_bytes(data, mode="auto"):
         return 413, {"error": "사진이 너무 커요. 4MB 이하로 올려 주세요"}
     if mode not in MODES:
         return 400, {"error": f"그리는 방식이 이상해요: {mode}"}
+    if db.is_svg(data):                       # SVG: 선을 그대로 그린다 (방식 선택은 쓰지 않음)
+        try:
+            return 200, db.result_json_svg(data)
+        except RuntimeError as e:
+            if "그릴 선" in str(e):
+                return 400, {"error": "SVG 안에 그릴 선이 없어요"}
+            raise
+        except Exception:
+            return 400, {"error": "SVG 파일을 읽지 못했어요"}
     img = db.decode_image(data)
     if img is None:
         return 400, {"error": "사진 파일을 읽지 못했어요 (jpg, png 등)"}
