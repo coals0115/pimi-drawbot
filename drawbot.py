@@ -812,6 +812,61 @@ def learn_time(job, g, cfg=None):
     return new
 
 
+def timeline(gcode, cfg=None):
+    """G-code → 재생용 시간표. 원소는 [t 초, x mm, y mm, pen(1=내림)] 이고, 위치·펜·시각이 바뀌는 줄만 남긴다.
+    브라우저는 이웃한 두 원소 사이를 직선으로 보간해 펜을 움직인다.
+    시각은 estimate_seconds 와 같은 계산(GRBL planner 식 × time_factor)이다"""
+    import motion
+    cfg = cfg or CFG
+    sp = cfg["speed"]
+    k = float(sp.get("time_factor", 1.0) or 1.0)
+    ends = motion.estimate(gcode, accel=sp["accel"], jd=sp["junction_deviation"], max_rate=sp["travel"])
+    down_cmd = machine.pen_down_lines(cfg)[0].upper()
+    up_cmd = machine.pen_up_lines(cfg)[0].upper()
+    interp = motion.Interpreter()
+    pen = 0
+    rows = [[0.0, 0.0, 0.0, 0]]
+    for i, line in enumerate(gcode):
+        interp.parse(line, i)
+        u = line.strip().upper()
+        if u == down_cmd:
+            pen = 1
+        elif u == up_cmd:
+            pen = 0
+        row = [round(ends[i] * k, 3), round(interp.pos[0], 2), round(interp.pos[1], 2), pen]
+        if row != rows[-1]:
+            rows.append(row)
+    return rows
+
+
+def detected_preview(img, mask, side=480):
+    """찾은 대상 테두리를 그린 작은 JPEG (data URL)"""
+    import base64
+    vis = img.copy()
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(vis, cnts, -1, (0, 160, 255), max(2, int(max(img.shape[:2]) / 300)))
+    s = side / max(vis.shape[:2])
+    if s < 1:
+        vis = cv2.resize(vis, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
+
+
+def result_json(img, obj, mode="detail", cfg=None):
+    """대상 하나 → 웹 체험판·프리셋이 쓰는 결과(JSON 으로 바꿀 수 있는 dict)"""
+    cfg = cfg or CFG
+    paths, gcode, info = build(img, obj, mode, cfg)
+    return {
+        "info": {"lines": info["lines"], "length_m": round(info["length_m"], 2),
+                 "seconds": round(info["seconds"]), "kind": obj.get("kind")},
+        "paper": [cfg["paper"]["width"], cfg["paper"]["height"]],
+        "paths": [[[round(float(x), 2), round(float(y), 2)] for x, y in p] for p in paths],
+        "timeline": timeline(gcode, cfg),
+        "travel_mm_s": cfg["speed"]["travel"] / 60.0,
+        "detected": detected_preview(img, obj["mask"]),
+    }
+
+
 def fmt_time(sec):
     sec = int(round(sec))
     return f"{sec // 60}분 {sec % 60:02d}초" if sec >= 60 else f"{sec}초"

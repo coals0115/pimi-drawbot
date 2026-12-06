@@ -81,3 +81,37 @@ def test_estimate_corner_slows_down():
     straight = motion.estimate(["G1 X50 F3000", "G1 X100 F3000"], accel=500)[-1]
     corner = motion.estimate(["G1 X50 F3000", "G1 X50 Y50 F3000"], accel=500)[-1]
     assert corner > straight          # 직각에서는 속도를 줄인다
+
+
+def square_paths():
+    return [np.array([[20.0, 20], [60, 20], [60, 60], [20, 60], [20, 20]])]
+
+
+def test_timeline_monotonic_and_matches_estimate():
+    cfg = db.machine.load("does-not-exist.json")
+    g = db.make_gcode(square_paths(), cfg)
+    tl = db.timeline(g, cfg)
+    ts = [r[0] for r in tl]
+    assert all(b >= a for a, b in zip(ts, ts[1:]))
+    assert ts[-1] == pytest.approx(db.estimate_seconds(g, cfg), abs=0.01)
+    down = [(r[1], r[2]) for r in tl if r[3] == 1]
+    for corner in [(60, 20), (60, 60), (20, 60)]:
+        assert corner in down
+    assert tl[-1][1:] == [0.0, 0.0, 0]                      # 원점, 펜 올림으로 끝
+
+
+def test_result_json_small_and_complete():
+    import json
+    import cv2
+    img = np.full((800, 800, 3), 255, np.uint8)
+    rng = np.random.default_rng(1)
+    for _ in range(30):
+        c = tuple(int(v) for v in rng.integers(80, 720, 2))
+        cv2.circle(img, c, int(rng.integers(15, 60)), (0, 0, 0), 4)
+    obj = {"name": "object", "conf": 1.0, "mask": (img[:, :, 0] < 128).astype(np.uint8) * 255,
+           "ink": None, "kind": "illustration"}
+    r = db.result_json(img, obj, "detail")
+    for k in ("info", "paper", "paths", "timeline", "detected", "travel_mm_s"):
+        assert k in r
+    assert r["detected"].startswith("data:image/jpeg;base64,")
+    assert len(json.dumps(r)) < 4_000_000
