@@ -301,3 +301,241 @@ def save_detections(img, items, out_png):
     cv2.imwrite(out_png, vis)
 
 
+# ======================= 4. 외곽선 뽑기 =======================
+def extract_paths(img, mask, detail=False, ink=None, mode=None):
+    """픽셀 좌표 선 목록. 각 원소는 (Nx2 배열, 닫힌선 여부)
+    mode: "outline"(바깥만) / "detail"(안쪽 선까지) / "color"(색 영역 경계). 없으면 detail 값으로 정함"""
+    mode = mode or ("detail" if detail else "outline")
+    detail = mode != "outline"
+    if mode == "color":
+        labels, _ = color_regions(img, mask)
+        return region_borders(labels)
+    if ink is not None:                          # 선 그림: 선 가운데를 그대로 따라감
+        if not detail:
+            cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            return [(c[:, 0, :], True) for c in cnts if cv2.contourArea(c) > 0.002 * mask.size]
+        return lineart_paths(ink)
+
+    # 바깥 외곽선 + 물체 안의 구멍 (컵 손잡이 안쪽 같은 곳) 까지
+    cnts, hier = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    min_area = 0.002 * mask.size                                         # 부스러기 제거
+    paths = []
+    for c, h in zip(cnts, hier[0] if hier is not None else []):
+        if cv2.contourArea(c) < min_area:
+            continue
+        paths.append((c[:, 0, :], True))
+
+    if detail:                                   # 물체 안쪽 선 (무늬, 손잡이 구멍 등)
+        # 밝기만 보면 갈색 입 ↔ 빨간 혀처럼 밝기가 비슷한 색 경계를 놓치므로 색(Lab) 채널마다 경계 검출
+        lab = cv2.cvtColor(cv2.bilateralFilter(img, 9, 50, 50), cv2.COLOR_BGR2LAB)
+        edges = np.zeros(mask.shape, np.uint8)
+        for ch in cv2.split(lab):
+            edges |= cv2.Canny(ch, 30, 90)
+        # 굵은 선은 양쪽 가장자리가 따로 잡혀 두 줄이 되므로, 살짝 두껍게 합친 뒤 가운데 한 줄만 남김
+        edges = prune(thin(cv2.dilate(edges, np.ones((5, 5), np.uint8))))
+        # 마스크 경계(이미 그린 외곽선·구멍)와 겹치지 않게 안쪽만
+        edges = cv2.bitwise_and(edges, cv2.erode(mask, np.ones((15, 15), np.uint8)))
+        paths += trace_lines(edges)
+    return paths
+
+
+def color_regions(img, mask, k=None):
+    """물체 안을 비슷한 색끼리 묶어 영역 번호 지도로. 0 = 배경, 1.. = 색 영역
+    반환: (번호 지도, 영역별 대표색 BGR 목록)"""
+    k = k or COLOR_K
+    sm = cv2.bilateralFilter(img, 9, 60, 60)
+    sm = cv2.bilateralFilter(sm, 9, 60, 60)                      # 털·질감 같은 잔무늬 뭉개기
+    lab = cv2.cvtColor(sm, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab[:, :, 0] *= 0.35                                         # 밝기(그림자)보다 색 차이를 더 중요하게
+    inside = mask > 0
+    pts = lab[inside]
+    if len(pts) < k:
+        return inside.astype(np.int32), [(0, 0, 0)]
+    rng = np.random.default_rng(0)
+    sample = pts[rng.choice(len(pts), min(len(pts), 40000), replace=False)]
+    crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.5)
+    cv2.setRNGSeed(0)
+    _, _, centers = cv2.kmeans(sample, k, None, crit, 3, cv2.KMEANS_PP_CENTERS)
+
+    # 비슷한 색 묶음은 합침
+    parent = list(range(k))
+    def root(i):
+        while parent[i] != i:
+            i = parent[i]
+        return i
+    for i in range(k):
+        for j in range(i + 1, k):
+            if np.linalg.norm(centers[i] - centers[j]) < COLOR_MERGE:
+                parent[root(j)] = root(i)
+    groups = sorted({root(i) for i in range(k)})
+    gid = {g: n + 1 for n, g in enumerate(groups)}
+
+    d = ((pts[:, None, :] - centers[None, :, :]) ** 2).sum(2)
+    lbl = np.array([gid[root(i)] for i in range(k)])[d.argmin(1)]
+    labels = np.zeros(mask.shape, np.int32)
+    labels[inside] = lbl
+    n = len(groups)
+
+    # 다수결로 자잘한 점 정리 (주변에서 가장 많은 색으로)
+    for _ in range(2):
+        votes = np.stack([cv2.blur((labels == i).astype(np.float32), (9, 9)) for i in range(n + 1)])
+        labels = np.where(inside, votes[1:].argmax(0) + 1, 0).astype(np.int32)
+
+    # 너무 작은 조각, 얇은 띠(그림자·하이라이트 줄무늬)는 둘러싼 색에 흡수
+    min_area = 0.002 * inside.sum()
+    unit = max(mask.shape) / 800                                 # 800px 기준 두께로 환산
+    to_edge = cv2.distanceTransform(inside.astype(np.uint8), cv2.DIST_L2, 5)
+    for _ in range(3):
+        changed = False
+        for i in range(1, n + 1):
+            cnt, comp, stats, _ = cv2.connectedComponentsWithStats((labels == i).astype(np.uint8), connectivity=8)
+            for c in range(1, cnt):
+                area = stats[c, cv2.CC_STAT_AREA]
+                part = comp == c
+                if area >= min_area:
+                    cs, _ = cv2.findContours(part.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+                    perim = sum(cv2.arcLength(x, True) for x in cs)
+                    width = 2 * area / perim / unit if perim else 0   # 평균 두께
+                    near_edge = (to_edge[part] < 25 * unit).mean()    # 바깥 테두리 근처에 있는 비율
+                    thin_band = width < 8                             # 아주 얇은 띠 → 선 두 개가 붙어 보임
+                    edge_band = width < 16 and near_edge > 0.6        # 테두리를 따라 생긴 하이라이트·그림자 띠
+                    if not (thin_band or edge_band):
+                        continue
+                ring = cv2.dilate(part.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool) & ~part
+                around = labels[ring & inside]
+                around = around[around != i]
+                if len(around):
+                    labels[part] = np.bincount(around).argmax()
+                    changed = True
+        if not changed:
+            break
+
+    # 가장자리 띠(흐린 테두리·그림자·번짐) 정리: 가장자리 근처 픽셀은 가장 가까운 안쪽 영역 색으로
+    # → 바깥 테두리 바로 안쪽에 평행한 선이 하나 더 생기는 '이중선'을 막음
+    band = max(5, int(0.012 * max(mask.shape)))
+    core = cv2.erode(inside.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * band + 1, 2 * band + 1)))
+    if core.any():
+        _, near = cv2.distanceTransformWithLabels((1 - core).astype(np.uint8), cv2.DIST_L2, 5,
+                                                  labelType=cv2.DIST_LABEL_PIXEL)
+        core_labels = labels[core > 0]                  # 안쪽 픽셀들의 영역 번호 (행 순서 = near 번호 순서)
+        edge_px = inside & (core == 0)
+        labels[edge_px] = core_labels[near[edge_px] - 1]
+
+    colors = []
+    for i in range(1, n + 1):
+        sel = labels == i
+        colors.append(tuple(int(v) for v in img[sel].mean(0)) if sel.any() else (0, 0, 0))
+    return labels, colors
+
+
+def region_borders(labels):
+    """색 영역 사이 경계(바깥 테두리 포함)를 한 줄씩. 두 영역이 맞닿은 선은 한 번만 그림"""
+    L = np.pad(labels, 1)
+    edge = np.zeros(L.shape, bool)
+    edge[:, :-1] |= L[:, :-1] != L[:, 1:]
+    edge[:-1, :] |= L[:-1, :] != L[1:, :]
+    edge = edge[1:-1, 1:-1].astype(np.uint8) * 255
+    return trace_lines(prune(thin(edge), 3), min_px=10)
+
+
+def save_color_preview(img, mask, out_png):
+    """색 영역 모드에서 어떻게 나뉘었는지 보여주는 그림"""
+    labels, colors = color_regions(img, mask)
+    vis = np.full(img.shape, 255, np.uint8)
+    for i, c in enumerate(colors, 1):
+        vis[labels == i] = c
+    edge = np.zeros(labels.shape, np.uint8)
+    edge[:, 1:] |= (labels[:, 1:] != labels[:, :-1]).astype(np.uint8)
+    edge[1:, :] |= (labels[1:, :] != labels[:-1, :]).astype(np.uint8)
+    vis[cv2.dilate(edge, np.ones((2, 2), np.uint8)) > 0] = (30, 30, 30)
+    cv2.imwrite(out_png, vis)
+    return len(colors)
+
+
+def lineart_paths(ink):
+    """선화의 선들을 한 줄씩. 눈처럼 꽉 찬 작은 점은 동그라미로"""
+    paths = []
+    strokes = ink.copy()
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    big = 0.08 * max(ink.shape)
+    for i in range(1, n):
+        x, y, bw, bh, area = stats[i]
+        if max(bw, bh) < big and area > 0.45 * bw * bh:          # 작고 꽉 찬 덩어리 = 점 (눈 등)
+            comp = (lab == i).astype(np.uint8) * 255
+            c, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+            paths += [(cc[:, 0, :], True) for cc in c]
+            strokes[lab == i] = 0
+    paths += trace_lines(prune(thin(strokes), 4), min_px=10)
+    return paths
+
+
+def thin(bw):
+    """두꺼운 선을 1픽셀 가운데 선으로 (Zhang-Suen 세선화)"""
+    img = (bw > 0).astype(np.uint8)
+    while True:
+        changed = False
+        for step in (0, 1):
+            p = np.pad(img, 1)
+            P2, P3, P4 = p[:-2, 1:-1], p[:-2, 2:], p[1:-1, 2:]
+            P5, P6, P7 = p[2:, 2:], p[2:, 1:-1], p[2:, :-2]
+            P8, P9 = p[1:-1, :-2], p[:-2, :-2]
+            nb = [P2, P3, P4, P5, P6, P7, P8, P9]
+            B = sum(n.astype(np.int32) for n in nb)
+            A = sum(((nb[i] == 0) & (nb[(i + 1) % 8] == 1)).astype(np.int32) for i in range(8))
+            if step == 0:
+                c = (P2 * P4 * P6 == 0) & (P4 * P6 * P8 == 0)
+            else:
+                c = (P2 * P4 * P8 == 0) & (P2 * P6 * P8 == 0)
+            rm = (img == 1) & (B >= 2) & (B <= 6) & (A == 1) & c
+            if rm.any():
+                img[rm] = 0
+                changed = True
+        if not changed:
+            return img * 255
+
+
+def prune(skel, n=6):
+    """가운데 선에 붙은 짧은 가시(잔털) 제거: 끝점을 n번 깎음"""
+    sk = (skel > 0).astype(np.uint8)
+    k = np.ones((3, 3), np.float32)
+    for _ in range(n):
+        nb = cv2.filter2D(sk, -1, k, borderType=cv2.BORDER_CONSTANT) - sk
+        ends = (sk == 1) & (nb <= 1)
+        if not ends.any():
+            break
+        sk[ends] = 0
+    return sk * 255
+
+
+def trace_lines(skel, min_px=12):
+    """1픽셀 선 그림 → 끊기지 않는 선(점 목록)들. 갈림길에서 나눔"""
+    sk = (skel > 0).astype(np.uint8)
+    nbr = cv2.filter2D(sk, -1, np.ones((3, 3), np.float32), borderType=cv2.BORDER_CONSTANT) - sk
+    left = set(zip(*np.nonzero(sk)))
+    steps = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
+    # 끝점(이웃 1개)부터 시작하고, 남은 것(고리)은 아무 데서나
+    starts = [pt for pt in left if nbr[pt] == 1]
+    lines = []
+
+    def walk(start):
+        line = [start]
+        left.discard(start)
+        cur = start
+        while True:
+            nxt = [(cur[0] + dy, cur[1] + dx) for dy, dx in steps if (cur[0] + dy, cur[1] + dx) in left]
+            if not nxt:
+                break
+            nxt.sort(key=lambda q: abs(q[0] - cur[0]) + abs(q[1] - cur[1]))   # 가로세로 이웃 먼저
+            cur = nxt[0]
+            left.discard(cur)
+            line.append(cur)
+        return line
+
+    for s in starts:
+        if s in left:
+            lines.append(walk(s))
+    while left:
+        lines.append(walk(next(iter(left))))
+    return [(np.array([[x, y] for y, x in ln]), False) for ln in lines if len(ln) >= min_px]
+
+
