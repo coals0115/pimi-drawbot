@@ -1,0 +1,96 @@
+"""
+기계 설정 — 펜 명령, 속도, 종이 크기를 한 파일(machine.json)에 모은다.
+
+조립한 날 바뀌는 숫자(펜 높이, 속도, 종이 위치)는 코드가 아니라 machine.json 만 고치면 된다.
+setup_grbl.py(처음 설정 도우미)가 시험해 본 값을 여기에 써 준다.
+
+펜 방식 두 가지 (서보 펜 GRBL 펌웨어가 크게 두 갈래라서)
+  "servo" : M3 S<값> 으로 내리고 M5 로 올린다 (vankesteren/grbl-servo 계열).
+            S 값과 펄스 폭의 관계가 $30(최대 S)에 달려 있어서, $30 을 바꾸면 pen.down_s 도 같이 본다.
+  "z"     : Z 좌표로 올리고 내린다 (bdring/Grbl_Pen_Servo 계열). Z>0 이 올림. M3/M5 는 아무 일도 안 한다.
+"""
+import copy
+import json
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PATH = os.environ.get("DRAWBOT_MACHINE", os.path.join(HERE, "machine.json"))
+
+DEFAULTS = {
+    "pen": {
+        "mode": "servo",          # "servo" 또는 "z"
+        "down_s": 1000,           # servo: 펜 내림 S 값 ($30=1000 일 때 가장 크게 내림)
+        "up_s": None,             # servo: None 이면 M5 로 올림. 값이 있으면 M3 S<up_s>
+        "z_up": 5.0,              # z: 펜 올림 높이 mm
+        "z_down": 0.0,            # z: 펜 내림 높이 mm
+        "z_speed": 2000,          # z: 펜 오르내림 속도 mm/min
+        "down_delay": 0.15,       # 펜이 종이에 닿을 때까지 기다리는 시간 (초)
+        "up_delay": 0.15,         # 펜이 다 올라갈 때까지 기다리는 시간 (초)
+        "pause_lifts_pen": True,  # 멈춤 동안 펜을 들어 잉크 번짐을 막기 (servo 만, GRBL 0x9E)
+    },
+    "speed": {
+        "draw": 3000,             # 그릴 때 mm/min (F 값). GRBL $110/$111 보다 크면 GRBL 이 깎는다
+        "travel": 5000,           # 펜 든 이동 mm/min. G0 은 GRBL 최대 속도($110)로 가므로 시간 계산용
+        "accel": 500,             # 가속 mm/s² (GRBL $120/$121 과 같게). 시간 계산용
+        "junction_deviation": 0.01,   # GRBL $11. 꺾이는 곳 속도 계산용
+    },
+    "paper": {
+        "width": 210,             # 종이 크기 mm (A4 세로)
+        "height": 297,
+        "margin": 15,             # 여백 mm
+    },
+    "grbl": {                     # setup_grbl.py 가 「권장 설정 넣기」에서 쓰는 값 (기계 설계 README 기준)
+        "$100": 80, "$101": 80,   # 스텝/mm: 200스텝 × 1/16 ÷ (GT2 20T × 2mm)
+        "$110": 5000, "$111": 5000,
+        "$120": 500, "$121": 500,
+        "$32": 0,                 # 레이저 모드 끔 (서보 포크는 0 이어야 M3 S 가 먹는다)
+        "$30": 1000,              # 최대 S. servo 방식 pen.down_s 계산의 기준
+    },
+}
+
+
+def _merge(base, over):
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load(path=None):
+    """machine.json 을 읽어 기본값 위에 덮는다. 파일이 없으면 기본값"""
+    path = path or PATH
+    data = {}
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    return _merge(DEFAULTS, data)
+
+
+def save(cfg, path=None):
+    path = path or PATH
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
+def pen_down_lines(cfg):
+    p = cfg["pen"]
+    if p["mode"] == "z":
+        cmd = [f"G1 Z{p['z_down']:.2f} F{p['z_speed']:.0f}"]
+    else:
+        cmd = [f"M3 S{p['down_s']:g}"]
+    return cmd + ([f"G4 P{p['down_delay']:.2f}"] if p["down_delay"] > 0 else [])
+
+
+def pen_up_lines(cfg):
+    p = cfg["pen"]
+    if p["mode"] == "z":
+        cmd = [f"G0 Z{p['z_up']:.2f}"]
+    elif p["up_s"] is None:
+        cmd = ["M5"]
+    else:
+        cmd = [f"M3 S{p['up_s']:g}"]
+    return cmd + ([f"G4 P{p['up_delay']:.2f}"] if p["up_delay"] > 0 else [])
