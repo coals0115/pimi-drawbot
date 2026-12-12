@@ -57,7 +57,8 @@ class Grbl:
             self.realtime(b"\x18")
             if not self.banner.wait(3.0):
                 self.close()
-                raise GrblError("GRBL 이 대답하지 않아요. 포트·전원·펌웨어를 확인하세요")
+                raise GrblError("GRBL 이 대답하지 않아요. 아두이노에 GRBL 이 없으면(다른 스케치를 올렸으면)"
+                                " `python flash_grbl.py` 로 올리세요. 그래도 안 되면 포트·USB 선을 확인하세요")
         threading.Thread(target=self._poller, daemon=True).start()
         self.wait_status(2.0)
         return self

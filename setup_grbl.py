@@ -321,13 +321,33 @@ def run(g, cfg):
                     print(f"오류: {e}")
 
 
+def open_or_flash(port_arg, fake_speed=5.0, flash=None):
+    """GRBL 에 붙는다. GRBL 이 대답하지 않으면(서보 각도 맞추기 스케치 등을 올려 지워졌으면) 올릴지 묻고 올린 뒤 다시 붙는다"""
+    import grbl
+    if port_arg == "fake":
+        return db.open_grbl(port_arg, fake_speed)
+    port = db.find_port(port_arg)
+    try:
+        return db.open_grbl(port, fake_speed)
+    except grbl.GrblError as e:
+        print(e)
+        if not yes("아두이노에 GRBL 서보 버전을 지금 올릴까요?"):
+            raise SystemExit(1)
+    import flash_grbl
+    try:
+        (flash or flash_grbl.ensure_grbl)(port)
+    except flash_grbl.FlashError as e:
+        raise SystemExit(str(e))
+    return db.open_grbl(port, fake_speed)
+
+
 def main():
     ap = argparse.ArgumentParser(description="GRBL 처음 설정 도우미")
     ap.add_argument("--grbl", default="auto", help="포트 (auto, COM3, /dev/cu.usbmodem…, fake)")
     ap.add_argument("--fake-speed", type=float, default=5.0)
     a = ap.parse_args()
     cfg = machine.load()
-    g = db.open_grbl(a.grbl, a.fake_speed)
+    g = open_or_flash(a.grbl, a.fake_speed)
     try:
         run(g, cfg)
     finally:

@@ -48,6 +48,21 @@ python app.py                      # 플로터 없이 G-code 파일까지만
 
 진짜 기계로 다 그릴 때마다 「실제 걸린 시간 ÷ 계산한 시간」을 `machine.json`(`speed.time_factor`)에 저장해, 다음 그림부터 예상 시간이 실제에 맞아 간다.
 
+## 기계 연결하기 (USB 하나)
+
+맥(또는 윈도)과 아두이노를 USB 선으로 잇고, 아래 셋을 순서대로 실행한다. 아두이노 IDE 는 쓰지 않는다(열려 있으면 닫는다. 포트를 한 프로그램만 쓸 수 있다).
+
+```bash
+python flash_grbl.py               # 1. 아두이노에 GRBL 서보 버전 올리기. 이미 있으면 그냥 넘어간다
+python setup_grbl.py               # 2. 처음 한 번 설정 (아래 메뉴 1-8)
+python app.py --grbl auto          # 3. 웹 화면 → 「원점 찾기」 → 그림 올리고 「그리기 시작」
+```
+
+- 1번은 다른 스케치(서보 각도 맞추기 등)를 올려 GRBL 이 지워졌을 때 필요하다. `python flash_grbl.py --check` 는 올리지 않고 지금 상태만 본다
+- 1번에는 `arduino-cli` 가 필요하다(맥 `brew install arduino-cli`, 윈도 `winget install ArduinoSA.CLI`). 아두이노 IDE 2 가 깔려 있으면 그 안의 것을 쓴다
+- 2번을 실행했는데 GRBL 이 대답하지 않으면, 2번이 1번을 할지 먼저 묻는다
+- GRBL 을 새로 올리면 설정이 기본값으로 돌아간다. 2번의 메뉴 2(권장 설정)부터 다시 넣는다
+
 ## 조립한 날: 처음 설정
 
 ```bash
@@ -119,6 +134,7 @@ python drawbot.py photo.png --color             # 색 영역 경계로
 | `grbl.py` | GRBL 연결: 보내기, 상태 조회, 멈춤·재개·취소, 진행률·남은 시간 |
 | `fakegrbl.py` | 가짜 GRBL (기계 없이 시험) |
 | `setup_grbl.py` | 조립한 날 처음 설정 도우미 |
+| `flash_grbl.py` | 아두이노에 GRBL 서보 버전 올리기 (`firmware/grbl-servo-uno.hex`) |
 | `app.py` | 시연용 웹 화면 (프리셋 6개 버튼 포함) |
 | `presets/` | 시험 그림 6장과 출처(`LICENSES.md`) |
 | `web/` | 체험판 (서버 함수, 화면, 재생기, 미리 처리한 프리셋) |

@@ -1364,8 +1364,9 @@ def find_port(port):
         print(f"아두이노 포트 자동 선택: {cand[0].device} ({cand[0].description})")
         return cand[0].device
     listing = "\n".join(f"  {p.device}  {p.description}" for p in ports) or "  (연결된 시리얼 포트 없음)"
+    hint = "" if cand else " USB 선이 아두이노에 꽂혔는지, 충전 전용 선이 아닌지 보세요."
     raise SystemExit(("아두이노로 보이는 포트가 여러 개예요" if cand else "아두이노 포트를 못 찾았어요")
-                     + ". --grbl 에 직접 적어 주세요.\n" + listing)
+                     + f".{hint} 포트를 알면 --grbl 에 직접 적어 주세요.\n" + listing)
 
 
 def open_grbl(port, fake_speed=1.0, fake_pen=None):
