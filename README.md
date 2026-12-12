@@ -63,6 +63,19 @@ python app.py --grbl auto          # 3. 웹 화면 → 「원점 찾기」 → �
 - 2번을 실행했는데 GRBL 이 대답하지 않으면, 2번이 1번을 할지 먼저 묻는다
 - GRBL 을 새로 올리면 설정이 기본값으로 돌아간다. 2번의 메뉴 2(권장 설정)부터 다시 넣는다
 
+## 하드웨어 점검 (모터가 안 돌 때)
+
+GRBL 없이 아두이노에 점검용 스케치(`sketches/`)를 올리고 출력을 바로 읽는다. 컴파일·올리기·시리얼 읽기를 명령 하나로 한다.
+
+```bash
+python sketch_run.py pin_test      # STEP/DIR 핀 D2-D7 이 켜지는지 검사. BAD 가 있으면 끝 상태 2
+python sketch_run.py motor_test    # X·Y·Z 칸 모터를 같이 돌린다 (설정은 .ino 맨 위)
+python sketch_run.py --no-upload --read 10   # 지금 올라간 스케치 출력만 읽기
+```
+
+- `pin_test` 에서 BAD 가 나오면 그 핀이 GND 에 붙어 있다. 쉴드 → 드라이버 → 아두이노 순으로 빼며 다시 돌리면 어디서 붙었는지 나온다(2026-12-12 에 이렇게 아두이노 D6 고장을 찾았다)
+- 이 스케치를 올리면 GRBL 이 지워진다. 그리기 전에 `python flash_grbl.py`
+
 ## 조립한 날: 처음 설정
 
 ```bash
