@@ -42,6 +42,11 @@ DEFAULTS = {
         "height": 297,
         "margin": 15,             # 여백 mm
     },
+    "homing": {                   # 리밋 스위치로 원점 찾기 ($H). setup_grbl.py 6번이 켠다
+        "enabled": False,         # True 면 켤 때마다 $H 로 같은 자리를 찾는다 (GRBL 은 $H 전까지 잠김)
+        "x_side": "left",         # X 스위치가 달린 쪽: left(종이 왼쪽) / right
+        "y_side": "front",        # Y 스위치가 달린 쪽: front(몸 쪽, 종이 아래) / back
+    },
     "grbl": {                     # setup_grbl.py 가 「권장 설정 넣기」에서 쓰는 값 (기계 설계 README 기준)
         "$100": 80, "$101": 80,   # 스텝/mm: 200스텝 × 1/16 ÷ (GT2 20T × 2mm)
         "$110": 5000, "$111": 5000,
@@ -77,6 +82,22 @@ def save(cfg, path=None):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
         f.write("\n")
+
+
+def homing_settings(cfg):
+    """원점 찾기에 쓰는 GRBL 설정 (위키 Configuration $22-$27, $130-$131).
+    GRBL 은 기본으로 + 방향(오른쪽·몸에서 먼 쪽)에서 스위치를 찾는다. 반대쪽에 달았으면 $23 에서 그 축을 뒤집는다"""
+    h = cfg["homing"]
+    mask = (1 if h["x_side"] == "left" else 0) | (2 if h["y_side"] == "front" else 0)
+    return {
+        "$22": 1,                 # 원점 찾기 켬
+        "$23": mask,              # 찾는 방향 뒤집기 (1=X, 2=Y)
+        "$24": 100,               # 스위치를 찾은 뒤 천천히 다시 댈 때 mm/min
+        "$25": 1000,              # 스위치를 찾아 갈 때 mm/min
+        "$26": 25,                # 스위치 떨림 무시 ms (위키: 5-25ms 면 충분)
+        "$27": 2,                 # 찾은 뒤 스위치에서 떨어지는 거리 mm (스위치가 확실히 풀리게)
+        "$130": 400, "$131": 450, # 찾아 가는 최대 거리 = 1.5 × 이 값 (X·Y 로드 길이)
+    }
 
 
 def pen_down_lines(cfg):

@@ -1384,6 +1384,19 @@ def open_grbl(port, fake_speed=1.0, fake_pen=None):
     return g
 
 
+def home_machine(g, cfg=None):
+    """리밋 스위치로 원점 찾기. 켤 때 GRBL 이 잠겨 있으면($22=1) 잠깐 풀어 펜부터 들고 $H.
+    종이 원점(G54)은 스위치 기준으로 저장돼 있어서, 찾고 나면 지난번과 같은 자리에 그린다"""
+    cfg = cfg or CFG
+    if g.alarm or g.status["state"] == "Alarm":
+        g.unlock()
+    for ln in machine.pen_up_lines(cfg):        # 펜을 든 채로 움직여야 종이에 줄이 안 생긴다
+        g.command(ln)
+    g.finish_motion()
+    g.home()
+    g.wait_status(1.0)
+
+
 def draw(gcode, g, cfg=None):
     """명령줄에서 그리기. Ctrl+C 를 누르면 펜을 들고 멈춘 뒤 원점으로 (취소)"""
     import grbl

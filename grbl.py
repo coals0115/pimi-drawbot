@@ -124,7 +124,11 @@ class Grbl:
         parts = body.split("|")
         st = dict(self.status)
         st["state"] = parts[0]
+        st["pins"] = ""                          # 위키: Pn 은 눌린 핀이 있을 때만 온다 (X·Y = 리밋 스위치)
         for p in parts[1:]:
+            if p.startswith("Pn:"):
+                st["pins"] = p[3:]
+                continue
             if ":" not in p:
                 continue
             k, v = p.split(":", 1)
@@ -218,6 +222,18 @@ class Grbl:
         self.alarm = None
         return self.command("$X")
 
+    def home(self, timeout=120.0):
+        """$H: 리밋 스위치로 원점을 찾는다. ok 는 다 찾은 뒤에 온다 (위키)"""
+        self.alarm = None
+        self._drain_acks()
+        try:                                    # strict: 실패 경보가 오면 ok 를 기다리지 않고 바로 알린다
+            r = self.send_line("$H", timeout=timeout, strict=True)
+        except GrblError as e:
+            raise GrblError(f"원점 찾기 실패: {e}{explain_alarm(self.alarm)}") from None
+        if self.alarm:
+            raise GrblError(f"원점 찾기 실패: {self.alarm}{explain_alarm(self.alarm)}")
+        return r
+
     def wait_idle(self, timeout=120.0):
         return self.wait_state(lambda s: s == "Idle", timeout)
 
@@ -241,8 +257,19 @@ def explain_error(r):
         "error:8": " (Idle 상태에서만 되는 명령이에요)",
         "error:20": " (펌웨어가 모르는 명령이에요. 펜 명령 방식(servo/z)을 확인하세요)",
         "error:22": " (속도 F 가 없어요)",
+        "error:5": " (원점 찾기가 꺼져 있어요. 설정 도우미 6번에서 켜세요)",
     }
     return hints.get(r, "")
+
+
+def explain_alarm(a):
+    """위키 Interface 의 경보 번호 뜻 중 원점 찾기에 관한 것"""
+    hints = {
+        "ALARM:6": " (원점 찾는 중 리셋됨)",
+        "ALARM:8": " (스위치에서 못 떨어졌어요. 떨어지는 거리 $27 을 늘리세요)",
+        "ALARM:9": " (스위치를 못 찾았어요. 스위치 선이 꽂혔는지, 스위치를 단 쪽($23)이 맞는지 보세요)",
+    }
+    return hints.get(a or "", "")
 
 
 class Job:

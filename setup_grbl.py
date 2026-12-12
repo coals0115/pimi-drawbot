@@ -11,8 +11,9 @@ GRBL 처음 설정 도우미 — 조립한 날 이것 하나로 기계를 맞춘
   3. 펜 맞추기             올림·내림 값을 바꿔 가며 시험하고 machine.json 에 저장
   4. 축 방향 확인          +X·+Y 로 조금 움직여 보고, 반대로 가면 $3(방향 뒤집기)를 고친다
   5. 거리 보정             100mm 움직여 자로 잰 값으로 $100·$101 을 고친다
-  6. 종이 원점 맞추기      키로 펜을 종이 왼쪽 아래 모서리에 옮기고 그 자리를 원점(0,0)으로 저장
-  7. 시험 그리기           종이 여백에 네모와 대각선을 그려 크기·방향을 확인하고, 걸린 시간을 잰다
+  6. 리밋 스위치·원점 찾기 스위치가 눌리는지 확인하고 $H(원점 찾기)를 켠다. 켜면 전원을 켤 때마다 같은 자리에서 시작
+  7. 종이 원점 맞추기      키로 펜을 종이 왼쪽 아래 모서리에 옮기고 그 자리를 원점(0,0)으로 저장
+  8. 시험 그리기           종이 여백에 네모와 대각선을 그려 크기·방향을 확인하고, 걸린 시간을 잰다
 
 설정 값의 뜻은 GRBL v1.1 위키(Configuration)를 따른다.
 """
@@ -44,13 +45,19 @@ class Setup:
         st = g.status
         print(f"\n상태 {st['state']}, 위치(작업 좌표) {st.get('wpos')}")
         if g.alarm or st["state"] == "Alarm":
-            print(f"경보 상태입니다 ({g.alarm}). 원점 스위치가 없으니 $X 로 풀어도 됩니다.")
-            if yes("지금 풀까요?"):
-                g.unlock()
+            if self.cfg["homing"]["enabled"]:
+                print(f"잠겨 있습니다 ({g.alarm or '켤 때 원점 찾기 대기'}). 원점을 찾으면 풀려요 (펜 들고 $H).")
+                if yes("지금 원점을 찾을까요? 펜 아래를 비워 두세요"):
+                    db.home_machine(g, self.cfg)
+            else:
+                print(f"경보 상태입니다 ({g.alarm}). 원점 찾기를 안 쓰니 $X 로 풀어도 됩니다.")
+                if yes("지금 풀까요?"):
+                    g.unlock()
         s = g.read_settings()
         names = {100: "X 스텝/mm", 101: "Y 스텝/mm", 110: "X 최대 속도 mm/min", 111: "Y 최대 속도 mm/min",
                  120: "X 가속 mm/s²", 121: "Y 가속 mm/s²", 30: "최대 S (서보 펜)", 31: "최소 S",
-                 32: "레이저 모드 (서보 펜은 0)", 3: "방향 뒤집기 (1=X, 2=Y, 3=둘 다)", 10: "상태 보고 방식"}
+                 32: "레이저 모드 (서보 펜은 0)", 3: "방향 뒤집기 (1=X, 2=Y, 3=둘 다)", 10: "상태 보고 방식",
+                 5: "리밋 핀 뒤집기", 22: "원점 찾기 (1=켬)", 23: "원점 찾는 방향 뒤집기 (1=X, 2=Y)"}
         for k in sorted(names):
             if k in s:
                 print(f"  ${k:<4}= {s[k]:<10g} {names[k]}")
@@ -184,6 +191,54 @@ class Setup:
                 print("거의 정확해요. 그대로 둡니다.")
 
     # ---------------- 6 ----------------
+    def limits(self):
+        """리밋 스위치: 눌림 확인 → 단 쪽 → $22·$23 설정 → $H.
+        위키 Connecting Grbl: 스위치는 리밋 핀과 GND 사이 (평소 열림 NO). X 는 D9(보드 X+/X- 줄), Y 는 D10(Y+/Y- 줄)"""
+        g, h = self.g, self.cfg["homing"]
+        print("\n스위치 선 두 가닥을 확장 보드 오른쪽 긴 핀 줄에 꽂습니다: X 스위치 → X- 줄, Y 스위치 → Y- 줄."
+              "\n  (+ 줄도 같은 핀이라 어느 쪽이든 됩니다. 스위치 다리는 C(공통)와 NO(평소 열림))")
+        bad = []
+        for ax in ("X", "Y"):
+            ask(f"{ax} 스위치를 손으로 누른 채 엔터")
+            g.wait_status(1.0); g.wait_status(1.0)
+            on = ax in g.status.get("pins", "")
+            ask(f"{ax} 스위치에서 손을 떼고 엔터")
+            g.wait_status(1.0); g.wait_status(1.0)
+            off = ax in g.status.get("pins", "")
+            if on and not off:
+                print(f"  {ax}: 눌림이 잘 보여요.")
+            elif off and not on:
+                print(f"  {ax}: 거꾸로 보여요. 스위치 다리를 NC 에 꽂았으면 NO 로 옮기세요 (또는 $5=1).")
+                bad.append(ax)
+            elif on and off:
+                print(f"  {ax}: 늘 눌린 것으로 보여요. 다리를 NC 에 꽂았거나 선이 GND 와 붙었어요.")
+                bad.append(ax)
+            else:
+                print(f"  {ax}: 눌러도 안 보여요. 선이 {ax}- 줄에 꽂혔는지, 다리가 C·NO 인지 보세요.")
+                bad.append(ax)
+        if bad and not yes(f"{', '.join(bad)} 스위치가 이상해요. 그래도 원점 찾기를 켤까요?", "n"):
+            return
+        x = ask("X 스위치를 단 쪽 (left = 종이 왼쪽 / right)", h["x_side"]).lower()
+        y = ask("Y 스위치를 단 쪽 (front = 몸 쪽, 종이 아래 / back)", h["y_side"]).lower()
+        if x not in ("left", "right") or y not in ("front", "back"):
+            print("left/right, front/back 으로 적어 주세요.")
+            return
+        h["x_side"], h["y_side"] = x, y
+        want = machine.homing_settings(self.cfg)
+        if g.alarm or g.status["state"] == "Alarm":
+            g.unlock()
+        for k, v in want.items():
+            g.command(f"{k}={v:g}")
+            time.sleep(0.05)                      # 위키: EEPROM 쓰는 동안 잠깐 멈춘다
+            self.cfg["grbl"][k] = v
+        h["enabled"] = True
+        machine.save(self.cfg)
+        print(f"원점 찾기를 켰어요 ($22=1, $23={want['$23']}). 이제 GRBL 은 켤 때마다 원점을 찾기 전까지 잠깁니다.")
+        if yes("지금 원점을 찾아 볼까요? 펜 아래를 비우고, 이상하면 아두이노 리셋 버튼"):
+            db.home_machine(g, self.cfg)
+            print("찾았어요. 다음은 7번(종이 원점)입니다. 한 번 저장하면 스위치 기준이라 다음부터 그대로 맞아요.")
+
+    # ---------------- 7 ----------------
     def origin(self):
         g = self.g
         for ln in machine.pen_up_lines(self.cfg):
@@ -218,7 +273,7 @@ class Setup:
                 g.finish_jog()
                 g.wait_status(1.0)
 
-    # ---------------- 7 ----------------
+    # ---------------- 8 ----------------
     def test_draw(self):
         pw, ph, m = self.cfg["paper"]["width"], self.cfg["paper"]["height"], self.cfg["paper"]["margin"]
         box = np.array([[m, m], [pw - m, m], [pw - m, ph - m], [m, ph - m], [m, m]], float)
@@ -242,8 +297,9 @@ MENU = [
     ("3", "펜 맞추기", "pen"),
     ("4", "축 방향 확인", "direction"),
     ("5", "거리 보정 (100mm 재기)", "distance"),
-    ("6", "종이 원점 맞추기", "origin"),
-    ("7", "시험 그리기", "test_draw"),
+    ("6", "리밋 스위치·원점 찾기", "limits"),
+    ("7", "종이 원점 맞추기", "origin"),
+    ("8", "시험 그리기", "test_draw"),
 ]
 
 

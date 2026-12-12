@@ -329,13 +329,30 @@ def control(action):
             for ln in machine.pen_up_lines(db.CFG) + ["G90", "G0 X0 Y0"]:
                 g.command(ln)
         elif action == "unlock":
-            g.unlock()
+            if db.CFG["homing"]["enabled"]:           # 리밋 스위치가 있으면 잠금 풀기 = 원점 찾기 ($H)
+                if G.get("homing"):
+                    return False
+                G["homing"] = True
+                threading.Thread(target=_home, args=(g,), daemon=True).start()
+            else:
+                g.unlock()
         else:
             return False
     except Exception as e:
         update(msg=f"명령 실패: {e}")
         return False
     return True
+
+
+def _home(g):
+    update(msg="원점 찾는 중... 펜을 들고 스위치까지 갑니다")
+    try:
+        db.home_machine(g, db.CFG)
+        update(msg="원점을 찾았어요. 그릴 수 있어요")
+    except Exception as e:
+        update(msg=f"원점 찾기 실패: {e}")
+    finally:
+        G["homing"] = False
 
 
 def connect_machine():
@@ -345,7 +362,7 @@ def connect_machine():
     try:
         g = db.open_grbl(arg, G["fake_speed"])
         G["grbl"] = g
-        m = dict(S["machine"], port=g.port, connected=True, fake=bool(g.fake))
+        m = dict(S["machine"], port=g.port, connected=True, fake=bool(g.fake), homing=db.CFG["homing"]["enabled"])
         update(machine=m)
         print(f"플로터 연결됨: {g.port}")
     except (Exception, SystemExit) as e:
@@ -684,6 +701,7 @@ function render(s) {
     + (m.pos ? `<span>X ${m.pos[0]} · Y ${m.pos[1]}</span>` : '');
   document.querySelectorAll('#mctl [data-a]').forEach(b => b.disabled = !conn || busy);
   $('unlock').classList.toggle('hide', !(conn && (m.alarm || m.state === 'Alarm')));
+  $('unlock').textContent = m.homing ? '원점 찾기' : '경보 풀기';
   $('connect').classList.toggle('hide', conn || !m.port && !m.error);
 
   $('start').disabled = !(conn && ['ready','done','cancelled'].includes(st));

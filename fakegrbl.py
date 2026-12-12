@@ -12,6 +12,8 @@
   - 움직이는 중 리셋하면 ALARM:3 (위치 못 믿음), 다 선 뒤 리셋하면 위치 유지
   - 가속·감속·꺾이는 곳 감속(motion.py), G4 기다림, M3/M5 앞에서 멈춤
   - $$ 설정 보기, $N=값 설정, $X 잠금 풀기, $J= 조그, G10 L20 작업 원점
+  - 리밋 스위치: $22=1 이면 켤 때 잠김 → $H 로 원점 찾기 (limits.c 의 원점 위치 식),
+    스위치를 손으로 누르면 상태에 Pn:X / Pn:Y, 선이 빠진 스위치는 ALARM:9
   - 서보 펜 계산은 vankesteren/grbl-servo 원본 식: 펄스 = floor(S×10/($30−$31)+7), M5 = 7
     → 기본 $30=1000 에서 M3 S90 은 펜이 안 내려간다 (실제 위험을 그대로 재현)
 
@@ -78,6 +80,8 @@ class FakeGrbl:
         self.spindle_stopped = False   # 0x9E 로 멈춤 중 끈 상태
         self.alarm = None
         self.alarm_history = []
+        self.pins = set()          # 지금 눌린 리밋 스위치 ("X", "Y") — 시험에서 손으로 누르는 흉내
+        self.wired = {"X", "Y"}    # 선이 꽂힌 스위치. 빠진 축은 $H 에서 ALARM:9
         self.strokes = []          # 그린 선 (작업 좌표 mm) 목록
         self._pen_was_down = False
         self.lines_received = []   # 시험용: 받은 줄 전부
@@ -116,6 +120,8 @@ class FakeGrbl:
             if mask & 2:
                 parts.append(f"Bf:{PLANNER_SIZE - len(self.planner)},128")
             parts.append(f"FS:{fs}")
+            if self.pins:
+                parts.append("Pn:" + "".join(sorted(self.pins)))
             parts.append("WCO:" + ",".join(f"{v:.3f}" for v in self.wco))   # 진짜는 10-30번에 한 번. 여기선 늘
             return "<" + "|".join(parts) + ">"
 
@@ -282,7 +288,7 @@ class FakeGrbl:
                 self.send("[MSG:Caution: Unlocked]")
             return "ok"
         if up == "$H":
-            return "error:5"                                     # 원점 스위치 안 씀 ($22=0)
+            return self.home(gen)
         if up in ("$G",):
             on, s = self.spindle
             self.send(f"[GC:G0 G54 G17 G21 G90 G94 M{3 if on else 5} M9 T0 F0 S{s:g}]")
@@ -331,6 +337,34 @@ class FakeGrbl:
             self.settings[k] = v
             return "ok"
         return "error:3"
+
+    def home(self, gen):
+        if not self.settings[22]:
+            return "error:5"                                     # 위키: 원점 찾기가 꺼져 있음
+        if self.state not in ("Idle", "Alarm"):
+            return "error:8"
+        with self.lock:
+            self.state = "Home"
+        self._sleep_sim(2.0)                                     # 스위치까지 갔다가 천천히 다시 대는 시간
+        if gen != self.reset_gen:
+            return None
+        missing = {"X", "Y"} - self.wired
+        with self.lock:
+            if missing:
+                self.alarm = 9
+                self.alarm_history.append(9)
+                self.state = "Alarm"
+                self.send("ALARM:9")                             # 스위치를 못 찾음
+                return "ok"
+            mask, pull = int(self.settings[23]), self.settings[27]
+            for i, bit in ((0, 1), (1, 2)):
+                # grbl limits.c (HOMING_FORCE_SET_ORIGIN 꺼짐): − 쪽에서 찾으면 -max_travel+pulloff, + 쪽이면 -pulloff
+                self.mpos[i] = (-self.settings[130 + i] + pull) if mask & bit else -pull
+            self.interp = motion.Interpreter(pos=self.mpos)
+            self.interp.wco = list(self.wco)
+            self.alarm = None
+            self.state = "Idle"
+        return "ok"
 
     # ---------------- 움직임 흉내 (스테퍼) ----------------
     def _exit_speed(self):
@@ -487,6 +521,8 @@ class FakeGrbl:
                 self.spindle = (False, 0.0)
                 self.line_q.clear()
                 self.reset_gen += 1
+                if self.settings[22]:          # 위키: 원점 찾기를 켜면 켤 때마다 $H 전까지 잠긴다
+                    self.alarm = self.alarm if self.alarm is not None else "home"
                 self.state = "Alarm" if self.alarm is not None else "Idle"
                 self.interp = motion.Interpreter(pos=self.mpos)
                 self.interp.wco = list(self.wco)
