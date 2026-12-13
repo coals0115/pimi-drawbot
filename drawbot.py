@@ -368,6 +368,20 @@ def extract_paths(img, mask, detail=False, ink=None, mode=None, kind=None):
         if not detail:
             cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
             return [(c[:, 0, :], True) for c in cnts if cv2.contourArea(c) > 0.002 * mask.size]
+        if line_style() not in ("fine", "fill"):
+            # 채우지 않을 때는 연한 색칠(분홍 볼터치 등)을 선으로 보지 않는다. 한 줄로 깎으면 엉킨 낙서가 된다.
+            # 「검은가」로 가르면 갈색·파란 선으로 그린 캐릭터는 선이 다 사라진다. 그래서 그 그림에서 가장 진한 선과
+            # 견주어 절반도 안 진한 곳만 뺀다 (검은 선 그림의 분홍 볼터치는 빠지고, 갈색 선 그림의 갈색 선은 남는다)
+            border = np.vstack([img[:4].reshape(-1, 3), img[-4:].reshape(-1, 3),
+                                img[:, :4].reshape(-1, 3), img[:, -4:].reshape(-1, 3)])
+            bg = np.median(border, axis=0).astype(np.int16)
+            diff = np.abs(cv2.GaussianBlur(img, (3, 3), 0).astype(np.int16) - bg).max(axis=2)
+            inside = diff[ink > 0]
+            if inside.size:
+                top = float(np.percentile(inside, 90))             # 가장 진한 선의 세기
+                kept = remove_specks(ink & ((diff >= top * 0.5).astype(np.uint8) * 255))
+                if kept.any():
+                    ink = kept
         return ink_paths(ink)
     if detail and kind == "photo" and os.environ.get("DRAWBOT_PHOTO", "lineart") == "lineart":
         import lineart
@@ -528,22 +542,42 @@ def round_blob(comp, max_aspect=2.0):
 SOLID_UPSCALE = 4             # 꽉 찬 선: 선 영역을 이만큼 키우고 흐려 픽셀 계단을 없앤 뒤 딴다
 
 
+LINE_STYLES = ("fine", "fill", "edge2", "edge", "single")
+FINE_PEN_MM = 0.3             # fine 방식이 줄 간격을 잡는 펜 굵기 (체험 사이트와 같은 값)
+
+
+def line_style(cfg=None):
+    """진한 선을 긋는 방식 (machine.json 의 pen.line_style).
+      fine   가는 펜(0.3mm) 간격으로 촘촘히 꽉 채운다. 모양이 원본에 가장 가깝고 가장 오래 걸린다 (체험 사이트와 같다)
+      fill   실제 펜 굵기(pen.width_mm) 간격으로 꽉 채운다. 굵은 펜이면 줄 수가 줄어 빠르지만 모양이 덜 정교하다
+      edge2  선의 양쪽 가장자리에서 안쪽으로 두 겹까지만
+      edge   선의 양쪽 가장자리 한 겹만 (굵은 선은 속이 빈 두 줄이 된다)
+      single 굵기와 상관없이 가운데 한 줄만. 가장 빠르다
+    예전 설정 pen.fill_lines=false 는 single 로 읽는다"""
+    pen = (cfg or CFG)["pen"]
+    st = pen.get("line_style")
+    if st in LINE_STYLES:
+        return st
+    return "fill" if pen.get("fill_lines", True) else "single"
+
+
 def ink_paths(ink, cfg=None):
-    """진한 선을 그릴 길. machine.json 의 pen.fill_lines 가 false 면 굵기와 상관없이 가운데 한 줄만 긋는다.
-    채워 그리면 굵은 선이 원본처럼 굵게 나오지만 펜이 같은 자리를 여러 번 오간다 (실물에서 너무 오래 걸렸다)"""
-    if (cfg or CFG)["pen"].get("fill_lines", True):
-        return solid_ink_paths(ink, cfg)
-    return lineart_paths(ink)
+    """진한 선을 그릴 길. 방식은 line_style 참고"""
+    st = line_style(cfg)
+    if st == "single":
+        return lineart_paths(ink)
+    return solid_ink_paths(ink, cfg, max_levels={"edge": 1, "edge2": 2}.get(st),
+                           pen_mm=FINE_PEN_MM if st == "fine" else None)
 
 
-def solid_ink_paths(ink, cfg=None):
+def solid_ink_paths(ink, cfg=None, max_levels=None, pen_mm=None):
     """캐릭터의 진한 선을 원본 굵기 그대로 꽉 채워 그린다 (테두리 → 펜 굵기만큼 안쪽 테두리 → … 반복).
     가운데 한 줄만 따면 굵은 테두리가 가는 선이 되고 눈 하이라이트·볼 빗금 같은 모양이 단순해졌다.
     자동 벡터화 도구(vtracer)처럼 선의 테두리만 따면 선마다 이중선이 돼서, 속을 펜으로 채운다.
     펜 굵기보다 가는 선(채울 속이 없음)은 예전처럼 가운데 한 줄(lineart_paths)로.
     반환: 픽셀 좌표 선 목록 [(Nx2, 닫힘)]. 종이 배율은 to_mm 과 같은 식으로 미리 계산해 펜 굵기를 픽셀로 바꾼다"""
     cfg = cfg or CFG
-    pen = float(cfg["pen"].get("width_mm", 0.3) or 0.3)
+    pen = float(pen_mm or cfg["pen"].get("width_mm", 0.3) or 0.3)
     ys, xs = np.nonzero(ink)
     if not len(xs):
         return []
@@ -556,6 +590,7 @@ def solid_ink_paths(ink, cfg=None):
     dist = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
     paths = []
     drawn = np.zeros(mask.shape, np.uint8)
+    levels = 0
     level = pen_px * 0.5                          # 첫 줄은 테두리에서 펜 반 굵기 안쪽 (선 밖으로 안 삐져나가게)
     while True:
         band = (dist >= level).astype(np.uint8) * 255
@@ -569,6 +604,9 @@ def solid_ink_paths(ink, cfg=None):
             cv2.polylines(drawn, [c], True, 1, max(1, int(round(pen_px * 1.6))))   # 이 줄이 덮는 곳 (넉넉히)
             paths.append((p / U, True))
         level += pen_px * 0.9                     # 펜 굵기보다 조금 좁게 → 줄 사이 빈틈 없이
+        levels += 1
+        if max_levels and levels >= max_levels:   # 겹 수를 정했으면 거기까지만 (속은 비워 둔다)
+            break
     # 통째로 펜보다 가는 덩어리(채울 속이 없어 위에서 한 줄도 안 나온 선) → 가운데 한 줄로.
     # 「채우고 남은 픽셀」로 고르면 굵은 선 가장자리의 얇은 틈까지 잡혀 원본에 없는 비스듬한 선이 그어졌다
     # 원본 해상도에서 덩어리마다 잰다 (1px 선은 키우고 흐리는 사이에 사라질 수 있어서)

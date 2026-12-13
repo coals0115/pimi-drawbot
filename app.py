@@ -40,6 +40,7 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
     "paths": None,         # 그릴 선 (mm) 주소 — 화면에서 직접 그림
     "gcode": None,
     "mode": "auto",
+    "style": db.line_style(),   # 진한 선 긋는 방식 (fill / edge2 / edge / single)
     "colors": None,
     "info": None,          # 선 개수, 길이, 예상 시간
     "paper": None,
@@ -133,12 +134,15 @@ def handle_upload(data):
 
 
 # ---------------- 2. 고르기 → 선 → 미리보기 ----------------
-def select(k, mode=None):
+def select(k, mode=None, style=None):
     with lock:
         if S["state"] in BUSY or not (0 <= k < len(work["items"])):
             return False
         if mode in ("auto", "photo", "photo_nobg", "outline", "detail", "color"):
             S["mode"] = mode
+        if style in db.LINE_STYLES:               # 화면의 버전 버튼. 다 그리면 machine.json 에도 남는다
+            S["style"] = style
+            db.CFG["pen"]["line_style"] = style
         S.update(state="working", selected=k, msg="선 만드는 중...", job=None)
         S["ver"] += 1
     threading.Thread(target=build_job, args=(k,), daemon=True).start()
@@ -173,7 +177,7 @@ def build_job(k):
                info={"lines": info["lines"], "length_m": round(info["length_m"], 2),
                      "seconds": round(info["seconds"]), "seconds_before": round(info["seconds_before"]),
                      "kind": obj.get("kind"),
-                     **({"pen_mm": float(cfg["pen"].get("width_mm", 0.3) or 0.3)} if mode in ("photo", "photo_nobg") else {})},
+                     "pen_mm": float(cfg["pen"].get("width_mm", 0.3) or 0.3)},   # 미리보기 선 굵기 = 실제 펜 굵기
                paper=[cfg["paper"]["width"], cfg["paper"]["height"]],
                msg=f"준비됐어요. 예상 {db.fmt_time(info['seconds'])}"
                    + ("" if G["grbl"] else " (플로터 연결 안 됨: G-code 파일만 받을 수 있어요)"))
@@ -448,7 +452,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(code, obj)
         if path == "/api/select":
             try:
-                ok = select(int(req["index"]), req.get("mode"))
+                ok = select(int(req["index"]), req.get("mode"), req.get("style"))
             except (KeyError, ValueError):
                 return self.send_json(400, {"error": "번호가 이상해요"})
             self.send_json(200 if ok else 409, {"ok": ok})
@@ -553,6 +557,15 @@ PAGE = r"""<!doctype html>
         <label><input type="radio" name="mode" value="outline"> 바깥 테두리만 (가장 빠름)</label>
         <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
       </div>
+      <h2 style="margin-top:14px">선 굵기 (버전)</h2>
+      <div class="items" id="styles">
+        <button data-style="fine">v1 사이트와 같게</button>
+        <button data-style="fill">v2 꽉 채우기</button>
+        <button data-style="edge2">v3 두 겹</button>
+        <button data-style="edge">v4 한 겹</button>
+        <button data-style="single">v5 한 줄</button>
+      </div>
+      <div class="hint" style="font-size:12px;color:#888;margin-top:6px">검은 테두리 그림에만 먹어요. 누르면 미리보기와 예상 시간이 바뀝니다. 왼쪽일수록 굵고 오래 걸려요.</div>
     </div>
     <div class="card small">
       <h2>기계</h2>
@@ -615,6 +628,9 @@ const drop = $('drop');
 ['dragenter','dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave','drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', e => upload(e.dataTransfer.files[0]));
+document.querySelectorAll('#styles button').forEach(b => b.onclick = () => {
+  if (S && S.selected !== null) post('/api/select', { index: S.selected, style: b.dataset.style }).then(poll);
+});
 document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
   if (S && S.selected !== null) post('/api/select', { index: S.selected, mode: r.value }).then(poll);
 });
@@ -720,6 +736,7 @@ function render(s) {
   $('pick').classList.toggle('hide', !s.items.length);
   document.querySelector(`input[name=mode][value="${s.mode}"]`).checked = true;
   document.querySelectorAll('input[name=mode]').forEach(r => r.disabled = busy);
+  document.querySelectorAll('#styles button').forEach(b => { b.className = b.dataset.style === s.style ? 'sel' : ''; b.disabled = busy; });
   $('items').innerHTML = '';
   if (s.items.length > 1) s.items.forEach((it, i) => {
     const b = document.createElement('button');
