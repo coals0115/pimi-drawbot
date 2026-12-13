@@ -216,7 +216,7 @@ class Grbl:
         nudged, tries, gc0, late_ok = False, 0, 0, False
         while True:
             try:
-                r = self.acks.get(timeout=0.05)
+                r = self.acks.get(timeout=0.1)
                 if nudged:                          # 멈춤 확인($G)을 보낸 뒤 받은 답
                     if r == "ok" and self.gc_seq == gc0 and not late_ok:
                         # [GC:] 보다 먼저 온 ok = 원래 줄의 ok 가 늦게 온 것. $G 의 ok 는 아직 남았으니 더 받는다
