@@ -1,0 +1,18 @@
+diff --git a/grbl/spindle_control.c b/grbl/spindle_control.c
+index e761cab..376982d 100644
+--- a/grbl/spindle_control.c
++++ b/grbl/spindle_control.c
+@@ -21,10 +21,10 @@
+ 
+ #include "grbl.h"
+ 
+-#define RC_SERVO_SHORT      7      // set min pulse duration to (7 = 0.5ms, 15 = 1.03ms, 20=1.40ms)    // RC Servo
+-#define RC_SERVO_LONG       17      // set max pulse duration (38 = 2.49ms, 31 = 2.05ms)                // RC Servo
++#define RC_SERVO_SHORT      13     // S1000 자리: (13+1)x64us = 896us = 서보 약 34도 (펜 내림보다 조금 더 누운 자리)
++#define RC_SERVO_LONG       19     // M5(펜 올림) 자리: (19+1)x64us = 1280us = 서보 약 71도
+ #define RC_SERVO_RANGE      (RC_SERVO_LONG-RC_SERVO_SHORT)                                              // RC Servo
+-// #define RC_SERVO_INVERT  1       // Uncomment to invert servo direction                              // RC Servo
++#define RC_SERVO_INVERT  1       // 이 기계는 각도가 큰 쪽이 펜 올림이라 뒤집는다 (M5 = LONG, S 가 커질수록 내려간다)
+ 
+ 
+ #ifdef VARIABLE_SPINDLE
