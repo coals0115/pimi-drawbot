@@ -312,3 +312,20 @@ def test_recovers_when_ok_lost(conn, fake, cfg):
     job = grbl.Job(conn, lines, cfg).start()
     assert job.wait(40) == "done"
     assert state["eaten"] and len(fake.strokes) == 1
+
+
+def test_garbled_ok_counts_as_ok():
+    """12-13 실측: 서보·모터 잡음으로 ok 뒤 글자가 깨져 「oS5」「okMH<Run|…>」로 온다. o 로 시작하면 ok 로 받는다"""
+    g = grbl.Grbl("loop://")
+    for raw in ["oS5", "o\xab", "okMH<Run|MPos:16.800,20.000,0.000|FS:2400,0>"]:
+        g._handle(raw)
+    assert [g.acks.get_nowait() for _ in range(3)] == ["ok"] * 3
+    assert g.status["state"] == "Run" and g.status["mpos"][:2] == [16.8, 20.0]   # 뒤에 붙은 상태 줄도 살린다
+    g._handle("kMC<Idle|MPos:0.000,0.000,0.000>")     # k 로 시작하는 조각은 ok 로 세지 않는다(앞의 o 조각과 겹칠 수 있다)
+    assert g.acks.empty()
+
+
+def test_dwell_seconds_skips_stall_check():
+    assert grbl._dwell_seconds("G4 P0.15") == 0.15
+    assert grbl._dwell_seconds("G04 P2") == 2.0
+    assert grbl._dwell_seconds("G1 X4 Y0 F2400") == 0.0

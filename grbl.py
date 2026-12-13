@@ -29,6 +29,12 @@ class GrblError(RuntimeError):
     pass
 
 
+def _dwell_seconds(line):
+    """G4 P초 줄이면 그 초. 기다리는 동안 GRBL 은 Idle 로 보일 수 있어 멈춤 감지에서 빼 준다"""
+    m = re.match(r"\s*G0?4\b.*?P\s*([0-9.]+)", line, re.I)
+    return float(m.group(1)) if m else 0.0
+
+
 class Grbl:
     def __init__(self, port, log=print):
         self.port = port
@@ -45,6 +51,9 @@ class Grbl:
         self.alive = False
         self.status_event = threading.Event()
         self.resets = 0                      # 「Grbl 1.1」 인사를 받은 횟수 (리셋·전원 깜빡임 감지)
+        self.gc_seq = 0                      # [GC:...] 받은 횟수 (멈춤 진단에서 $G 답을 가른다)
+        self.gc_line = ""
+        self.garbled = 0                     # 알아볼 수 없는 줄 수 (전기 잡음으로 깨진 글자)
 
     # ---------------- 연결 ----------------
     def connect(self, timeout=4.0):
@@ -106,6 +115,18 @@ class Grbl:
             self._parse_status(line[1:-1])
         elif line == "ok" or line.startswith("error"):
             self.acks.put(line)
+        elif line.startswith("o"):
+            # 깨진 ok. 12-13 실측(serial_test.py): 서보·모터가 움직일 때 보드 → PC 글자가 깨지는데,
+            # ok 의 「o」는 살고 뒤(k·줄바꿈)가 깨져 「oS5」「o\xab」「okM<Idle|…>」처럼 온다.
+            # GRBL 이 보내는 줄 가운데 o 로 시작하는 것은 ok 뿐이라 ok 로 받는다. 뒤에 붙은 상태 줄도 살린다
+            self.acks.put("ok")
+            self.garbled += 1
+            self._stall_log(f"깨진 ok 살림: {line!r}")
+            if "<" in line and line.endswith(">"):
+                self._parse_status(line[line.index("<") + 1:-1])
+        elif line.startswith("[GC:"):
+            self.gc_line = line
+            self.gc_seq += 1
         elif line.startswith("ALARM"):
             self.alarm = line
             self.log(f"GRBL 경보: {line}")
@@ -121,6 +142,9 @@ class Grbl:
         elif line.startswith("["):
             self.messages.append(line)
             self.messages = self.messages[-50:]
+        else:
+            self.garbled += 1                    # 깨진 상태 줄 등. 원인 추적용으로 남긴다
+            self._stall_log(f"알아볼 수 없는 줄: {line[:80]!r}")
 
     def _parse_status(self, body):
         parts = body.split("|")
@@ -189,13 +213,28 @@ class Grbl:
         with self.wlock:
             self.ser.write((line.strip() + "\n").encode())
         start = sent = time.time()
-        nudged, tries = False, 0
+        nudged, tries, gc0, late_ok = False, 0, 0, False
         while True:
             try:
-                r = self.acks.get(timeout=0.1)
-                if nudged:                          # 멈춤 확인($G)에 대한 답
+                r = self.acks.get(timeout=0.05)
+                if nudged:                          # 멈춤 확인($G)을 보낸 뒤 받은 답
+                    if r == "ok" and self.gc_seq == gc0 and not late_ok:
+                        # [GC:] 보다 먼저 온 ok = 원래 줄의 ok 가 늦게 온 것. $G 의 ok 는 아직 남았으니 더 받는다
+                        late_ok = True
+                        continue
                     nudged = False
-                    if r == "ok":                   # 기계엔 남은 줄이 없었다 = 원래 줄은 실행됐고 ok 만 사라졌다
+                    if r == "ok":
+                        if late_ok:
+                            self._stall_log(f"ok 늦게 옴 → 이어감: {line}")
+                            return r
+                        # 기계엔 남은 줄이 없었다. 펜 명령이면 [GC:] 의 M3/M5 로 실제로 실행됐는지 본다
+                        want = line.split()[0].upper() if line.split() else ""
+                        if want in ("M3", "M5") and want not in self.gc_line.split():
+                            self._stall_log(f"줄이 통째로 안 닿음({self.gc_line}) → 다시 보냄: {line}")
+                            with self.wlock:
+                                self.ser.write((line.strip() + "\n").encode())
+                            sent = time.time()
+                            continue
                         self._stall_log(f"ok 사라짐 → 이어감: {line}")
                         return r
                     # 반쯤 받은 줄 뒤에 $G 가 붙어 오류로 통째로 버려졌다 → 원래 줄을 다시 보낸다
@@ -209,13 +248,21 @@ class Grbl:
                 raise GrblError(f"'{line}' → {r}{explain_error(r)}")
             except queue.Empty:
                 pass
-            # 멈춤 감지(그리기 중): 기계는 대기(Idle)인데 2초 넘게 답이 없다.
-            # 12-13 호환 보드(Generic CDC)에서 그리다 멈춘 일: USB 에서 바이트가 빠지면 기계는 줄 끝을 영영 기다린다.
+            if nudged and time.time() - nudge_t > 1.0:
+                if self.gc_seq != gc0:              # [GC:] 는 왔는데 $G 의 ok 마저 깨졌다 → ok 를 받은 셈 치고 위에서 가른다
+                    self.acks.put("ok")
+                    continue
+                nudged = False                      # $G 자체가 안 닿았다 → 다시 묻는다
+            # 멈춤 감지(그리기 중): 기계는 대기(Idle)인데 답이 없다.
+            # 12-13 실측(serial_test.py): 서보·모터가 움직일 때 생기는 전기 잡음으로 보드 → PC 글자가 깨져 ok 가 사라진다
+            # (서보 안 움직이면 1,200줄 0번, 움직이면 36번, 모터 F2400 3.5%·F1200 1.5%). PC → 보드 쪽 오류는 3,600줄 0번.
+            # 기다릴수록 펜이 종이에 멈춰 잉크가 고이니, 보낸 지 0.6초 넘었고 그 뒤 받은 상태가 Idle 이면 바로 묻는다.
             # 「\n」만 보내면 반쯤 받은 줄이 엉뚱한 좌표로 실행될 수 있어서, 줄 중간에 붙으면 반드시 오류가 나는 $G 를 보낸다
-            if (strict and not nudged and time.time() - sent > 2.0 and self.status.get("state") == "Idle"
-                    and self.last_status > sent + 0.5 and tries < 5):
+            if (strict and not nudged and time.time() - sent > 0.6 + _dwell_seconds(line)
+                    and self.status.get("state") == "Idle"
+                    and self.last_status > sent + 0.3 and tries < 5):
                 tries += 1
-                nudged = True
+                nudged, gc0, late_ok, nudge_t = True, self.gc_seq, False, time.time()
                 with self.wlock:
                     self.ser.write(b"$G\n")
             if cancel is not None and cancel.is_set():
