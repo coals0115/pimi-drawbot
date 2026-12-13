@@ -166,7 +166,13 @@ def build_job(k):
             m = S["ai_model"]
             if m not in work["ai"]:
                 update(msg=f"AI({genline.MODELS[m][1]})가 사진을 선화로 다시 그리는 중...")
-                gen = db.fit_size(genline.generate(work["img"], m))
+                src = work["img"]
+                import lineart                    # 얼굴이 있으면 머리·어깨만 잘라 보낸다: 종이에 얼굴이 커야
+                box = lineart.face_box(src)       # 0.9mm 펜으로 코·눈썹·눈동자가 살아난다 (12-13 비교)
+                if box is not None:
+                    x0, y0, x1, y1 = lineart.head_shoulders(src.shape, box, scale=2.8)
+                    src = src[y0:y1, x0:x1]
+                gen = db.fit_size(genline.generate(src, m))
                 gobj = {**db.detect_objects(gen)[0], "kind": "ai"}   # AI 선화 전용 경로: 선을 빠짐없이 그대로
                 work["ai"][m] = (gen, gobj)
             gen, obj = work["ai"][m]

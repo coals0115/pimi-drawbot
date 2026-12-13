@@ -628,7 +628,7 @@ def solid_ink_paths(ink, cfg=None, max_levels=None, pen_mm=None):
     return paths
 
 
-def ai_line_paths(img, thr=170):
+def ai_line_paths(img, thr=170, cfg=None):
     """AI 가 다시 그린 선화(흰 바탕 검은 선) → 선 하나를 가운데 한 줄로. 원본 그대로 그리는 게 목적이라
     캐릭터 경로의 「옅은 색칠 빼기」「짧은 선 버리기」를 하지 않는다.
     12-13: 캐릭터 경로(v5)로 그리면 가장자리가 회색인 코 선이 빠지고 눈썹·눈 디테일이 사라졌다.
@@ -641,12 +641,34 @@ def ai_line_paths(img, thr=170):
     # 선 굵기의 몇 배로 두꺼운 곳(꽉 찬 눈동자·단추)은 테두리도 그려 모양을 살린다
     dt = cv2.distanceTransform((ink > 0).astype(np.uint8), cv2.DIST_L2, 3)
     stroke = float(np.median(dt[dt > 0])) if (dt > 0).any() else 1.0
-    blobs = ((dt > stroke * 3.5).astype(np.uint8) * 255)          # 선이 만나는 곳은 조금만 두꺼워서 빠진다
+    core = (dt > stroke * 2.5).astype(np.uint8)                   # 선보다 확실히 두꺼운 곳 (눈동자·단추)
+    # 선이 만나는 곳도 조금 두꺼워 core 가 생기지만 몇 픽셀뿐이다. 속이 넉넉한 덩어리만 남긴다
+    # (12-13 얼굴 선화: 눈동자 core 80-101px, 선이 만나는 곳 1-33px)
+    nc, lc, sc, _ = cv2.connectedComponentsWithStats(core, connectivity=8)
+    keep = np.zeros(nc, bool)
+    keep[1:] = sc[1:, cv2.CC_STAT_AREA] >= 11 * stroke * stroke
+    blobs = keep[lc].astype(np.uint8) * 255
     if blobs.any():
         blobs = cv2.dilate(blobs, np.ones((3, 3), np.uint8), iterations=max(1, int(stroke * 2)))
         blobs &= ink
-        cnts, _ = cv2.findContours(blobs, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        paths += [(c[:, 0, :], True) for c in cnts if cv2.contourArea(c) > (stroke * 5) ** 2]
+        # 꽉 찬 곳은 펜 굵기 간격으로 테두리 → 안쪽 테두리 … 를 반복해 속까지 채운다 (눈동자가 고리가 되지 않게)
+        cfg = cfg or CFG
+        ys, xs = np.nonzero(ink)
+        pw, ph, mg = cfg["paper"]["width"], cfg["paper"]["height"], cfg["paper"]["margin"]
+        s = min((pw - 2 * mg) / max(xs.max() - xs.min(), 1), (ph - 2 * mg) / max(ys.max() - ys.min(), 1))  # mm/px
+        pen_px = max(1, int(round(float(cfg["pen"].get("width_mm", 0.3) or 0.3) / s * 0.9)))
+        n, lab, st, _ = cv2.connectedComponentsWithStats(blobs, connectivity=8)
+        for i in range(1, n):
+            region = (lab == i).astype(np.uint8)
+            # 선이 만나는 곳의 두꺼운 점은 작고 모양이 제각각이라 뺀다. 눈동자처럼 둥글게 꽉 찬 덩어리만 채운다
+            if st[i, cv2.CC_STAT_AREA] <= (stroke * 3) ** 2 or not round_blob(region * 255, max_aspect=2.5):
+                continue
+            k = np.ones((3, 3), np.uint8)
+            region = cv2.erode(region, k, iterations=max(1, pen_px // 2))   # 첫 줄은 테두리에서 펜 반 굵기 안쪽
+            while region.any():
+                cnts, _ = cv2.findContours(region, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+                paths += [(c[:, 0, :], True) for c in cnts if len(c) >= 3]
+                region = cv2.erode(region, k, iterations=pen_px)
     paths += trace_lines(prune(thin(ink), 2), min_px=3)
     return paths
 
@@ -1394,7 +1416,7 @@ def build(img, obj, mode="detail", cfg=None):
                 "lines_before": len(paths), "pen_up_before_m": pen_up_length(paths) / 1000, "seconds_before": sec}
         return paths, gcode, info
     if obj.get("kind") == "ai":              # AI 선화: 그림의 선을 빠짐없이 그대로 (genline.py)
-        mm = to_mm(ai_line_paths(img), cfg)
+        mm = to_mm(ai_line_paths(img, cfg=cfg), cfg)
         mm = [p for p in mm if path_length([p]) >= 0.4]
         if not mm:
             raise RuntimeError("그릴 선이 없음 (AI 선화가 비었음)")
