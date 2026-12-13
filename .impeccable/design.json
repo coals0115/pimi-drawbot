@@ -1,0 +1,484 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-13T07:08:21+00:00",
+  "title": "Design System: Drawbot",
+  "extensions": {
+    "colorMeta": {
+      "red": {
+        "role": "primary",
+        "displayName": "제도용 빨강",
+        "canonical": "oklch(55.6% 0.206 29)",
+        "tonalRamp": [
+          "#230000",
+          "#4f0000",
+          "#800504",
+          "#b41913",
+          "#dc4739",
+          "#f57c6c",
+          "#ffac9e",
+          "#ffdcd1"
+        ]
+      },
+      "red-deep": {
+        "role": "primary",
+        "displayName": "짙은 빨강",
+        "canonical": "oklch(48.5% 0.180 29)",
+        "tonalRamp": [
+          "#210000",
+          "#4b0504",
+          "#791812",
+          "#ab2d23",
+          "#d35345",
+          "#ec8374",
+          "#ffb0a4",
+          "#ffded5"
+        ]
+      },
+      "red-tint": {
+        "role": "primary",
+        "displayName": "옅은 빨강",
+        "canonical": "oklch(95.5% 0.016 22)",
+        "tonalRamp": [
+          "#0e0a0a",
+          "#292323",
+          "#48403f",
+          "#6a5e5d",
+          "#8b7f7e",
+          "#aca2a2",
+          "#cfc7c6",
+          "#f3edec"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "잉크",
+        "canonical": "oklch(20.8% 0.011 261)",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#232528",
+          "#404246",
+          "#5e6167",
+          "#7f8288",
+          "#a2a5aa",
+          "#c7c9cd",
+          "#edeef1"
+        ]
+      },
+      "ink-soft": {
+        "role": "neutral",
+        "displayName": "옅은 잉크",
+        "canonical": "oklch(30.8% 0.016 260)",
+        "tonalRamp": [
+          "#0a0b0e",
+          "#232529",
+          "#3e4248",
+          "#5c626a",
+          "#7d838b",
+          "#a1a5ad",
+          "#c6c9cf",
+          "#eceff3"
+        ]
+      },
+      "mute": {
+        "role": "neutral",
+        "displayName": "흐린 글자",
+        "canonical": "oklch(49.4% 0.018 257)",
+        "tonalRamp": [
+          "#090b0e",
+          "#22252a",
+          "#3e4249",
+          "#5b626b",
+          "#7c838c",
+          "#a0a5ae",
+          "#c5c9d0",
+          "#eceff3"
+        ]
+      },
+      "faint": {
+        "role": "neutral",
+        "displayName": "더 흐린 글자",
+        "canonical": "oklch(55.0% 0.018 257)",
+        "tonalRamp": [
+          "#090b0e",
+          "#22252a",
+          "#3e4249",
+          "#5c626b",
+          "#7c838c",
+          "#a0a5ad",
+          "#c5c9d0",
+          "#eceff3"
+        ]
+      },
+      "ground": {
+        "role": "neutral",
+        "displayName": "제도판",
+        "canonical": "oklch(95.1% 0.005 248)",
+        "tonalRamp": [
+          "#0a0b0c",
+          "#242526",
+          "#404244",
+          "#5f6164",
+          "#808385",
+          "#a3a5a7",
+          "#c8c9cb",
+          "#edeef0"
+        ]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "종이",
+        "canonical": "oklch(100.0% 0.000 90)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#424242",
+          "#616161",
+          "#828282",
+          "#a5a5a5",
+          "#c9c9c9",
+          "#eeeeee"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "선",
+        "canonical": "oklch(89.0% 0.009 258)",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#232528",
+          "#404246",
+          "#5e6166",
+          "#7f8387",
+          "#a2a5a9",
+          "#c7c9cc",
+          "#edeef1"
+        ]
+      },
+      "line-soft": {
+        "role": "neutral",
+        "displayName": "옅은 선",
+        "canonical": "oklch(93.3% 0.006 255)",
+        "tonalRamp": [
+          "#0a0b0c",
+          "#242527",
+          "#404244",
+          "#5f6164",
+          "#808286",
+          "#a3a5a8",
+          "#c8c9cb",
+          "#edeef0"
+        ]
+      },
+      "todo": {
+        "role": "neutral",
+        "displayName": "그릴 선",
+        "canonical": "oklch(85.0% 0.012 260)",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#232528",
+          "#3f4247",
+          "#5d6168",
+          "#7e8389",
+          "#a2a5ab",
+          "#c6c9ce",
+          "#edeef2"
+        ]
+      },
+      "ok": {
+        "role": "status",
+        "displayName": "완료 초록",
+        "canonical": "oklch(52.8% 0.123 153)",
+        "tonalRamp": [
+          "#001003",
+          "#002e14",
+          "#0b4f2a",
+          "#1d7342",
+          "#459662",
+          "#78b68b",
+          "#a8d7b5",
+          "#d8f8e0"
+        ]
+      },
+      "warn": {
+        "role": "status",
+        "displayName": "작업 주황",
+        "canonical": "oklch(57.8% 0.123 69)",
+        "tonalRamp": [
+          "#170600",
+          "#3a1d00",
+          "#603700",
+          "#895300",
+          "#ad752c",
+          "#ca9b65",
+          "#e7c299",
+          "#ffeace"
+        ]
+      },
+      "err": {
+        "role": "status",
+        "displayName": "오류 빨강",
+        "canonical": "oklch(50.0% 0.182 30)",
+        "tonalRamp": [
+          "#210000",
+          "#4b0502",
+          "#791810",
+          "#ab2c20",
+          "#d35243",
+          "#ed8273",
+          "#ffb0a3",
+          "#ffded4"
+        ]
+      },
+      "bar-text-soft": {
+        "role": "neutral",
+        "displayName": "위 막대 보조 글자"
+      },
+      "bar-border": {
+        "role": "neutral",
+        "displayName": "위 막대 버튼 테두리"
+      },
+      "chip-on-bg": {
+        "role": "status",
+        "displayName": "연결됨 칩 바탕"
+      },
+      "chip-on-text": {
+        "role": "status",
+        "displayName": "연결됨 칩 글자"
+      },
+      "chip-off-bg": {
+        "role": "status",
+        "displayName": "끊김 칩 바탕"
+      },
+      "chip-off-text": {
+        "role": "status",
+        "displayName": "끊김 칩 글자"
+      },
+      "chip-alarm-bg": {
+        "role": "status",
+        "displayName": "경보 칩 바탕"
+      },
+      "chip-alarm-text": {
+        "role": "status",
+        "displayName": "경보 칩 글자"
+      }
+    },
+    "typographyMeta": {
+      "status": {
+        "displayName": "Status",
+        "purpose": "무대 맨 위 상태 문장. 관객이 읽는 가장 큰 글자."
+      },
+      "brand": {
+        "displayName": "Brand",
+        "purpose": "위 막대의 제품 이름."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "왼쪽 패널 제목."
+      },
+      "action": {
+        "displayName": "Action",
+        "purpose": "주 버튼과 멈춤·재개 버튼."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "기본 본문과 보조 버튼. 고정폭 숫자."
+      },
+      "subtitle": {
+        "displayName": "Subtitle",
+        "purpose": "변환 줄 세 칸의 제목."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "위 막대 글자, 라디오·체크박스 줄, 세그먼트."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "보조 글, 소제목, 힌트, 범례."
+      }
+    },
+    "shadows": [
+      {
+        "name": "paper-lift",
+        "value": "0 1px 2px rgba(20,24,29,.06), 0 6px 18px rgba(20,24,29,.08)",
+        "purpose": "펜이 그릴 선 캔버스에만. 제도판 위의 A4 종이."
+      },
+      {
+        "name": "select-ring",
+        "value": "0 0 0 1px #15181d",
+        "purpose": "선택된 히스토리 칸 테두리 두껍게. 깊이가 아니라 선택 표시."
+      }
+    ],
+    "motion": [
+      {
+        "name": "pulse",
+        "value": "1s ease-in-out infinite (opacity 0.35)",
+        "purpose": "작업 중 상태 점. 움직임 줄이기 설정이면 끈다."
+      },
+      {
+        "name": "shimmer",
+        "value": "1.2s linear infinite",
+        "purpose": "AI 선화를 뽑는 동안 프레임. 움직임 줄이기 설정이면 끈다."
+      },
+      {
+        "name": "progress",
+        "value": "width .3s ease-out",
+        "purpose": "진행 막대가 늘어날 때."
+      },
+      {
+        "name": "quick",
+        "value": ".15s",
+        "purpose": "접는 영역 화살표 회전, 드롭 영역 색 바뀜."
+      },
+      {
+        "name": "arm-timeout",
+        "value": "4000ms",
+        "purpose": "두 번 누르기 대기 상태가 풀리기까지."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "stack",
+        "value": "980px",
+        "purpose": "이 아래에서 두 열이 한 열로."
+      },
+      {
+        "name": "flow-wrap",
+        "value": "1180px",
+        "purpose": "이 아래에서 변환 줄이 두 칸 격자, 화살표 빠짐."
+      },
+      {
+        "name": "projector",
+        "value": "1280x720",
+        "purpose": "목표 화면. 캔버스 높이를 창 높이에 맞춰 A4 전체가 보이게."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "주 버튼 (그리기 시작)",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "상태마다 하나뿐인 빨강 채움 버튼. 그리기 전 「그리기 시작」, 다 그린 뒤 「새 그림」.",
+      "html": "<button class=\"ds-btn-primary\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M7 4v16l13-8Z\" fill=\"currentColor\"/></svg>그리기 시작</button>",
+      "css": ".ds-btn-primary { display:inline-flex; align-items:center; gap:7px; font-family:-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif; border-radius:10px; cursor:pointer; background:var(--red, #d1261d); border:1px solid var(--red, #d1261d); color:#fff; font-weight:700; font-size:16px; padding:11px 22px; } .ds-btn-primary:hover { background:var(--red-2, #ae1d16); border-color:var(--red-2, #ae1d16); } .ds-btn-primary:focus-visible { outline:2px solid var(--red, #d1261d); outline-offset:2px; }"
+    },
+    {
+      "name": "멈춤·재개 버튼",
+      "kind": "button",
+      "refersTo": "button-stop",
+      "description": "그리는 중·멈춤 상태의 주 버튼. 잉크 채움.",
+      "html": "<button class=\"ds-btn-stop\">멈춤</button>",
+      "css": ".ds-btn-stop { display:inline-flex; align-items:center; gap:7px; font-family:-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif; border-radius:10px; cursor:pointer; background:var(--ink, #15181d); border:1px solid var(--ink, #15181d); color:#fff; font-weight:700; font-size:16px; padding:11px 22px; } .ds-btn-stop:hover { background:var(--ink-2, #2b3038); } .ds-btn-stop:focus-visible { outline:2px solid var(--red, #d1261d); outline-offset:2px; }"
+    },
+    {
+      "name": "보조 버튼",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "흰 바탕 1px 테두리. hover에 테두리만 진해진다.",
+      "html": "<button class=\"ds-btn\">종이 위치 확인</button>",
+      "css": ".ds-btn { display:inline-flex; align-items:center; gap:7px; font-family:-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif; border-radius:10px; cursor:pointer; background:#fff; border:1px solid var(--line, #d7dbe1); color:var(--ink, #15181d); font-size:15px; padding:10px 16px; } .ds-btn:hover { border-color:var(--ink-2, #2b3038); } .ds-btn:focus-visible { outline:2px solid var(--red, #d1261d); outline-offset:2px; }"
+    },
+    {
+      "name": "두 번 누르기 대기 버튼",
+      "kind": "button",
+      "refersTo": "button-armed",
+      "description": "되돌릴 수 없거나 돈이 드는 동작의 첫 누름 뒤 상태. 4초 안에 다시 누르면 실행.",
+      "html": "<button class=\"ds-btn-armed\">한 번 더 누르면 취소</button>",
+      "css": ".ds-btn-armed { display:inline-flex; align-items:center; gap:7px; font-family:-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif; border-radius:10px; cursor:pointer; background:var(--warn, #a86a0b); border:1px solid var(--warn, #a86a0b); color:#fff; font-weight:700; font-size:15px; padding:10px 16px; } .ds-btn-armed:focus-visible { outline:2px solid var(--red, #d1261d); outline-offset:2px; }"
+    },
+    {
+      "name": "위 막대와 기계 상태 칩",
+      "kind": "nav",
+      "refersTo": "top-bar",
+      "description": "늘 화면 위에 붙어 기계 연결·상태를 보여 주는 잉크 막대.",
+      "html": "<header class=\"ds-top\"><div class=\"ds-brand\"><b>Drawbot</b><span>사진을 AI가 선화로 그리고, 로봇이 펜으로 옮겨요</span></div><span class=\"ds-chip ds-chip-on\"><i></i>플로터 연결됨</span><span class=\"ds-mstate\">대기 · 펜 올림</span><button class=\"ds-tbtn\">원점으로</button><button class=\"ds-tbtn ds-attn\">경보 풀기</button></header>",
+      "css": ".ds-top { background:var(--ink, #15181d); color:#fff; display:flex; align-items:center; gap:18px; padding:10px 20px; font-family:-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif; } .ds-brand { display:flex; align-items:baseline; gap:10px; margin-right:auto; } .ds-brand b { font-size:19px; letter-spacing:-.01em; } .ds-brand span { color:#aab1bb; font-size:13px; } .ds-mstate { font-size:13px; color:#c9cfd7; } .ds-chip { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:99px; font-size:13px; font-weight:600; } .ds-chip i { width:8px; height:8px; border-radius:50%; background:currentColor; } .ds-chip-on { background:#123d27; color:#7fe0a6; } .ds-tbtn { font-family:inherit; background:transparent; color:#e8ebef; border:1px solid #3b414b; border-radius:8px; padding:6px 10px; font-size:13px; cursor:pointer; } .ds-tbtn:hover { background:#262b33; } .ds-tbtn:focus-visible { outline:2px solid var(--red, #d1261d); outline-offset:2px; } .ds-attn { background:var(--red, #d1261d); border-color:var(--red, #d1261d); color:#fff; }"
+    },
+    {
+      "name": "알약 선택 버튼",
+      "kind": "chip",
+      "refersTo": "pill-selected",
+      "description": "그림 크기·선 굵기 고르기. 선택은 잉크 채움.",
+      "html": "<div class=\"ds-pills\"><button class=\"ds-pill ds-sel\">꽉 차게</button><button class=\"ds-pill\">80%</button><button class=\"ds-pill\">60%</button></div>",
+      "css": ".ds-pills { display:flex; gap:6px; font-family:-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif; } .ds-pill { font-family:inherit; border:1px solid var(--line, #d7dbe1); background:#fff; color:var(--ink, #15181d); border-radius:99px; padding:5px 11px; font-size:12.5px; cursor:pointer; } .ds-pill:hover { border-color:var(--ink-2, #2b3038); } .ds-pill:focus-visible { outline:2px solid var(--red, #d1261d); outline-offset:2px; } .ds-sel { background:var(--ink, #15181d); color:#fff; border-color:var(--ink, #15181d); }"
+    },
+    {
+      "name": "패널",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "제도판 위의 흰 종이. 그림자 없이 1px 테두리.",
+      "html": "<section class=\"ds-panel\"><div class=\"ds-ph\"><h2>1. 사진 올리기</h2><small>사람 사진은 AI 선화로</small></div><p class=\"ds-hint\">같은 사진은 다시 올려도 돈이 나가지 않아요.</p></section>",
+      "css": ".ds-panel { background:#fff; border:1px solid var(--line, #d7dbe1); border-radius:10px; padding:14px; font-family:-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif; color:var(--ink, #15181d); max-width:340px; } .ds-ph { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin:0 0 10px; } .ds-ph h2 { font-size:18px; margin:0; letter-spacing:-.015em; } .ds-ph small { color:var(--mute, #5b626c); font-size:12px; } .ds-hint { font-size:12px; color:var(--mute, #5b626c); margin:0; }"
+    },
+    {
+      "name": "상태 줄과 진행 막대",
+      "kind": "custom",
+      "refersTo": "progress-fill",
+      "description": "무대 맨 위. 상태 점 + 21px 상태 문장 + 빨강 진행 막대 + 고정폭 숫자.",
+      "html": "<div class=\"ds-status\"><div class=\"ds-row\"><span class=\"ds-dot\"></span><span class=\"ds-msg\">그리는 중</span></div><div class=\"ds-bar\"><i></i></div><div class=\"ds-nums\"><span>진행 <b>42%</b></span><span>지난 시간 <b>1분 12초</b></span><span>남은 시간 약 <b>1분 40초</b></span></div></div>",
+      "css": ".ds-status { font-family:-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif; font-variant-numeric:tabular-nums; color:var(--ink, #15181d); } .ds-row { display:flex; align-items:center; gap:10px; } .ds-dot { width:11px; height:11px; border-radius:50%; background:var(--warn, #a86a0b); animation:ds-pulse 1s ease-in-out infinite; } @keyframes ds-pulse { 50% { opacity:.35; } } @media (prefers-reduced-motion:reduce) { .ds-dot { animation:none; } } .ds-msg { font-size:21px; font-weight:700; letter-spacing:-.015em; } .ds-bar { height:8px; background:var(--line-2, #e6e9ed); border-radius:4px; overflow:hidden; margin:12px 0 8px; } .ds-bar i { display:block; height:100%; width:42%; background:var(--red, #d1261d); transition:width .3s ease-out; } .ds-nums { display:flex; gap:22px; font-size:15px; color:var(--mute, #5b626c); } .ds-nums b { color:var(--ink, #15181d); font-size:18px; }"
+    },
+    {
+      "name": "변환 줄",
+      "kind": "custom",
+      "refersTo": "frame",
+      "description": "사진 → AI 선화 → 펜이 그릴 선. 화면의 주인공. 종이 칸만 그림자를 받는다.",
+      "html": "<div class=\"ds-flow\"><div><h3>사진</h3><div class=\"ds-frame\">사진을 올리면 여기에</div></div><div class=\"ds-arrow\">→</div><div><h3>AI가 그린 선화 <small>klein</small></h3><div class=\"ds-frame ds-loading\">AI가 그리는 중...</div></div><div class=\"ds-arrow\">→</div><div><h3>펜이 그릴 선 <small>A4 · 실제 펜 굵기</small></h3><div class=\"ds-paper\"></div></div></div>",
+      "css": ".ds-flow { display:grid; grid-template-columns:1fr 28px 1fr 28px 1.35fr; gap:6px; align-items:start; font-family:-apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif; color:var(--ink, #15181d); max-width:720px; } .ds-flow h3 { font-size:14px; margin:0 0 6px; } .ds-flow h3 small { color:var(--mute, #5b626c); font-weight:400; font-size:12px; } .ds-frame { background:#fff; border:1px solid var(--line, #d7dbe1); border-radius:8px; aspect-ratio:3/4; display:flex; align-items:center; justify-content:center; color:var(--faint, #6b727c); font-size:12.5px; text-align:center; padding:16px; } .ds-loading { background:linear-gradient(100deg,#fff 30%,#f1f3f5 50%,#fff 70%); background-size:200% 100%; animation:ds-shimmer 1.2s linear infinite; } @keyframes ds-shimmer { to { background-position:-200% 0; } } @media (prefers-reduced-motion:reduce) { .ds-loading { animation:none; } } .ds-arrow { color:var(--faint, #6b727c); text-align:center; margin-top:60px; } .ds-paper { background:#fff; border:1px solid var(--line, #d7dbe1); border-radius:4px; aspect-ratio:210/297; box-shadow:0 1px 2px rgba(20,24,29,.06), 0 6px 18px rgba(20,24,29,.08); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "제도판 위의 잉크",
+    "overview": "밝은 강의실에서 여러 사람이 한 화면을 같이 보는 조작 도구다. 바탕은 옅은 회색 제도판이고, 그 위에 흰 종이 패널이 놓이고, 글자와 선은 거의 검은 잉크로 쓴다. 색은 거의 없다. 빨강 하나가 「지금 누를 것」과 「펜이 지금 있는 곳」을 가리키고, 나머지는 잉크의 진하기 차이로 위계를 만든다.\n\n화면의 주인공은 오른쪽 무대의 변환 줄(사진 → AI 선화 → 펜이 그릴 선)이다. 관객은 이 세 칸을 보고 무슨 일이 일어나는지 이해하고, 조작하는 사람은 왼쪽 열에서 사진·방식·종이 배치를 고른다. 맨 위 검은 막대는 기계 상태를 늘 보여 줘서, 화면 어디를 보고 있든 플로터가 연결됐는지·경보인지 알 수 있다.\n\n밀도는 조작 도구답게 촘촘하지만, 관객이 읽어야 하는 것(상태 문장, 진행 숫자, 변환 줄)만 크게 쓴다. 그리는 동안에는 화면이 스스로 집중 모드로 바뀌어 종이 미리보기가 무대 대부분을 차지한다.",
+    "keyCharacteristics": [
+      "옅은 회색 바탕 + 흰 종이 패널 + 거의 검은 잉크. 그림자 없이 1px 선으로 나눈다",
+      "빨강은 행동 신호: 주 버튼, 펜 위치 점, 진행 막대, 포커스 링",
+      "늘 보이는 검은 위 막대에 기계 상태 칩",
+      "상태마다 주 버튼은 하나",
+      "되돌릴 수 없거나 돈이 드는 버튼은 4초 안에 두 번 누르기",
+      "1280×720 프로젝터에서 A4 미리보기가 잘리지 않게 캔버스가 화면 높이에 맞춰진다"
+    ],
+    "rules": [
+      {
+        "name": "The 빨강은 행동 Rule",
+        "body": "빨강은 누를 것, 펜이 있는 곳, 얼마나 왔는지(진행 막대), 키보드가 있는 곳(포커스)에만 쓴다. 제목·장식·구분선에는 쓰지 않는다. 한 상태에서 채운 빨강 버튼은 하나뿐이다.",
+        "section": "colors"
+      },
+      {
+        "name": "The 잉크 위계 Rule",
+        "body": "강조는 색이 아니라 잉크 진하기(ink → ink-soft → mute → faint)와 굵기로 만든다. 선택 상태도 잉크로 채워서 표시한다(알약·세그먼트·히스토리 칸).",
+        "section": "colors"
+      },
+      {
+        "name": "The 캔버스는 실제 잉크 Rule",
+        "body": "미리보기 캔버스는 이미 그린 선을 ink, 아직 안 그린 선을 todo로, 실제 펜 굵기 그대로 그린다. 종이 위 모습이 화면과 같아야 관객이 비교할 수 있다.",
+        "section": "colors"
+      },
+      {
+        "name": "The 관객 글자 Rule",
+        "body": "관객이 프로젝터로 읽어야 하는 것은 상태 문장(21px), 진행 숫자(18px), 변환 줄 제목(14px)뿐이다. 조작하는 사람만 보는 설명은 작게 둬도 되지만, 관객이 읽을 내용을 작은 글자에 넣지 않는다.",
+        "section": "typography"
+      },
+      {
+        "name": "The 종이만 뜬다 Rule",
+        "body": "그림자는 종이 미리보기에만 준다. 패널·버튼·카드에 그림자를 더하면 종이가 더 이상 화면에서 유일한 「물건」이 아니게 된다.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do 상태마다 채운 주 버튼을 하나만 둔다. 시작·새 그림은 빨강, 멈춤·재개는 잉크.",
+      "Do 되돌릴 수 없거나 돈이 드는 동작은 두 번 누르기(4초)로 막고, 첫 누름 뒤 버튼 글자에 결과와 비용을 쓴다(「한 번 더 누르면 약 210원으로 뽑아요」).",
+      "Do 기계 상태는 늘 위 막대에 두고, 기계 문제는 무대 상태 문장에서도 먼저 말한다.",
+      "Do 그리는 동안에는 종이 미리보기를 무대 중심으로 키우고, 자리를 바꾸는 요소는 visibility로 숨겨 레이아웃이 튀지 않게 한다.",
+      "Do 미리보기 크기를 창 높이에도 맞춰, 1280×720 프로젝터에서 A4 전체가 스크롤 없이 보이게 한다.",
+      "Do 숫자는 고정폭 숫자로, 기계 원어(Idle, Alarm)는 한국어로 옮겨 보여 준다."
+    ],
+    "donts": [
+      "Don't 빨강을 제목·장식·구분선에 쓰지 않는다. 행동·펜 위치·진행·포커스 전용이다.",
+      "Don't 브라우저 확인창(confirm, alert)을 쓰지 않는다. 시연 화면을 가린다.",
+      "Don't 종이 캔버스 말고 다른 곳에 그림자를 넣지 않는다.",
+      "Don't 관객이 읽어야 할 내용을 12px 이하 보조 글에 넣지 않는다.",
+      "Don't 그리는 중·완료 상태에서 주 버튼 두 개를 동시에 채운 색으로 두지 않는다."
+    ]
+  }
+}
