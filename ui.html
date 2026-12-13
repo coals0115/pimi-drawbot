@@ -41,7 +41,7 @@
   .col { display:flex; flex-direction:column; gap:14px; }
   .panel { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:14px; }
   .ph { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin:0 0 10px; }
-  .ph h2 { font-size:15px; margin:0; letter-spacing:-.01em; }
+  .ph h2 { font-size:18px; margin:0; letter-spacing:-.015em; }
   .ph small { color:var(--mute); font-size:12px; }
 
   /* 1. 사진 */
@@ -83,6 +83,8 @@
   .seg button.sel small { color:#c9cfd7; }
   .seg img { width:40px; height:40px; object-fit:contain; background:#fff; border-radius:5px; flex:none; }
   .seg span { font-size:13px; line-height:1.3; } .seg small { display:block; color:var(--mute); font-size:11.5px; }
+  .seg small.free { color:var(--ok); font-weight:600; } .seg button.sel small.free { color:#7fe0a6; }
+  .seg button.arm { background:var(--err); color:#fff; } .seg button.arm small { color:#fff; }
   .regen { width:100%; margin-top:8px; display:flex; align-items:center; justify-content:center; gap:8px; padding:9px; border:1px solid var(--line); border-radius:var(--r); background:#fff; cursor:pointer; font-weight:600; }
   .regen:hover:not(:disabled) { border-color:var(--ink-2); }
   .regen:disabled { opacity:.4; cursor:default; }
@@ -106,12 +108,12 @@
   .hgrid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
   .hcell { position:relative; border:1.5px solid var(--line); border-radius:8px; background:#fff; padding:0; cursor:pointer; overflow:hidden; text-align:left; }
   .hcell:hover:not(:disabled) { border-color:var(--ink-2); }
-  .hcell.sel { border-color:var(--red); box-shadow:0 0 0 1px var(--red); }
+  .hcell.sel { border-color:var(--ink); box-shadow:0 0 0 1px var(--ink); }
   .hcell img { width:100%; aspect-ratio:1; object-fit:contain; display:block; background:#fff; }
   .hcell span { display:block; font-size:11px; line-height:1.3; padding:3px 6px 4px; color:var(--mute); border-top:1px solid var(--line-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .hcell span b { display:block; color:var(--ink); font-weight:600; overflow:hidden; text-overflow:ellipsis; }
   #hcur { max-height:420px; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
-  .hphotos { display:flex; flex-direction:column; gap:6px; margin-top:12px; }
+  .hphotos { display:flex; flex-direction:column; gap:6px; margin-top:12px; max-height:236px; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
   .hphoto { display:flex; align-items:center; gap:10px; border:1px solid var(--line); border-radius:8px; background:#fff; padding:5px; cursor:pointer; text-align:left; }
   .hphoto:hover { border-color:var(--ink-2); }
   .hphoto.cur { border-color:var(--ink); }
@@ -120,17 +122,18 @@
   .empty { font-size:12.5px; color:var(--mute); padding:8px 0; }
 
   /* ---------- 오른쪽 무대 ---------- */
-  .stage { padding:16px 18px 18px; }
+  .stage { padding:16px 18px 18px; scroll-margin-top:64px; }
   .statusrow { display:flex; align-items:center; gap:10px; }
   .dot { width:11px; height:11px; border-radius:50%; background:var(--todo); flex:none; }
   .dot.busy { background:var(--warn); animation:pulse 1s ease-in-out infinite; } .dot.ok { background:var(--ok); } .dot.err { background:var(--err); } .dot.pause { background:var(--faint); }
   @keyframes pulse { 50% { opacity:.35; } }
   @media (prefers-reduced-motion:reduce) { .dot.busy { animation:none; } }
-  #msg { font-size:18px; font-weight:650; letter-spacing:-.01em; }
+  #msg { font-size:21px; font-weight:700; letter-spacing:-.015em; }
+  #msg.err { color:var(--err); }
   .bar { height:8px; background:var(--line-2); border-radius:4px; overflow:hidden; margin:12px 0 8px; }
   .bar i { display:block; height:100%; width:0; background:var(--red); transition:width .3s ease-out; }
-  .nums { display:flex; gap:20px; flex-wrap:wrap; font-size:13.5px; color:var(--mute); min-height:22px; }
-  .nums b { color:var(--ink); font-size:16px; }
+  .nums { display:flex; gap:22px; flex-wrap:wrap; font-size:15px; color:var(--mute); min-height:24px; }
+  .nums b { color:var(--ink); font-size:18px; }
   .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; align-items:center; }
   .btn { display:inline-flex; align-items:center; gap:7px; font-size:15px; padding:10px 16px; border-radius:var(--r); border:1px solid var(--line); background:#fff; cursor:pointer; text-decoration:none; color:var(--ink); }
   .btn:hover:not(:disabled) { border-color:var(--ink-2); }
@@ -138,14 +141,24 @@
   .btn.primary { background:var(--red); border-color:var(--red); color:#fff; font-weight:700; padding:11px 22px; font-size:16px; }
   .btn.primary:hover:not(:disabled) { background:var(--red-2); border-color:var(--red-2); }
   .btn.danger { color:var(--err); border-color:#efc3bf; }
+  .actions .btn.arm, .actions .btn.primary.arm { background:var(--err); border-color:var(--err); color:#fff; font-weight:700; }
+  .btn.stop { background:var(--ink); border-color:var(--ink); color:#fff; font-weight:700; padding:11px 22px; font-size:16px; }
+  .btn.stop:hover:not(:disabled) { background:var(--ink-2); }
+  .btn.primary.ghost { background:#fff; color:var(--ink); border-color:var(--line); font-weight:400; font-size:15px; padding:10px 16px; }
+  .btn.primary.ghost:hover:not(:disabled) { background:#fff; border-color:var(--ink-2); }
+  .keys { font-size:12.5px; color:var(--mute); margin-left:4px; }
+  .keys kbd { font:inherit; font-size:11.5px; border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 5px; background:#fff; color:var(--ink-2); }
   .actions .gap { flex:1; }
-  .steps { display:flex; gap:6px; flex-wrap:wrap; font-size:12.5px; color:var(--mute); margin-top:10px; }
+  .steps { display:flex; gap:6px 12px; flex-wrap:wrap; font-size:13.5px; color:var(--mute); margin-top:10px; min-height:20px; }
+  .steps.gone { visibility:hidden; }
   .steps span { display:inline-flex; align-items:center; gap:5px; } .steps b { color:var(--ink-2); }
 
   /* 변환 줄: 사진 → AI 선화 → 펜이 그릴 선. 화면의 주인공 */
   .flow { display:grid; grid-template-columns:minmax(0,1fr) 28px minmax(0,1fr) 28px minmax(0,1.35fr); align-items:start; gap:6px; margin-top:18px; }
-  @media (max-width:1180px) { .flow { grid-template-columns:1fr 1fr; } .flow .arrow { display:none; } .flow .fpaper { grid-column:1/-1; } }
-  .fcol h3 { font-size:13px; margin:0 0 6px; display:flex; align-items:baseline; gap:6px; }
+  .flow.focus { grid-template-columns:minmax(0,.55fr) 20px minmax(0,.55fr) 20px minmax(0,2fr); }
+  .flow.focus .arrow { align-self:start; margin-top:90px; }
+  @media (max-width:1180px) { .flow, .flow.focus { grid-template-columns:1fr 1fr; } .flow .arrow { display:none; } .flow .fpaper { grid-column:1/-1; } }
+  .fcol h3 { font-size:14px; margin:0 0 6px; display:flex; align-items:baseline; gap:6px; }
   .fcol h3 small { color:var(--mute); font-weight:400; font-size:12px; }
   .frame { background:#fff; border:1px solid var(--line); border-radius:8px; aspect-ratio:3/4; display:flex; align-items:center; justify-content:center; overflow:hidden; }
   .frame img { width:100%; height:100%; object-fit:contain; display:block; }
@@ -155,7 +168,8 @@
   @media (prefers-reduced-motion:reduce) { .frame.loading { animation:none; } }
   .arrow { align-self:center; color:var(--faint); display:flex; justify-content:center; margin-top:20px; }
   .arrow svg { width:24px; height:24px; }
-  .fpaper .paper { display:flex; justify-content:center; }
+  .fpaper .paper { display:flex; justify-content:center; position:relative; }
+  .paper-empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--faint); font-size:12.5px; pointer-events:none; text-align:center; padding:16px; }
   canvas { background:#fff; border:1px solid var(--line); border-radius:4px; box-shadow:0 1px 2px rgba(20,24,29,.06), 0 6px 18px rgba(20,24,29,.08); max-width:100%; display:block; }
   .legend { display:flex; gap:14px; font-size:12px; color:var(--mute); margin-top:8px; justify-content:center; }
   .legend i { display:inline-block; width:14px; height:3px; border-radius:2px; vertical-align:middle; margin-right:5px; }
@@ -203,10 +217,16 @@
       <div class="presets" id="presets"></div>
     </section>
 
+    <section class="panel" id="histpanel">
+      <div class="ph"><h2>뽑아 둔 AI 선화</h2><small id="hcount"></small></div>
+      <div id="hcur"></div>
+      <div class="hphotos" id="hphotos"></div>
+    </section>
+
     <section class="panel" id="pick">
       <div class="ph"><h2>2. 그리는 방식</h2></div>
       <label class="mode-ai"><input type="radio" name="mode" value="ai">
-        <span><b>AI 선화</b><p>AI가 사진을 선화로 그리고, 그 선을 빠짐없이 따라 그려요. 얼굴이 있으면 머리·어깨만 크게. 캐릭터·선 그림은 AI 없이 그 선을 그대로 써요.</p></span>
+        <span><b>AI 선화</b><p>AI가 사진을 선화로 다시 그리고, 펜이 그 선을 빠짐없이 따라가요. 캐릭터·선 그림은 AI 없이 그대로.</p></span>
       </label>
       <div class="aibox" id="aibox">
         <div class="seg" id="aimodels" role="group" aria-label="AI 모델">
@@ -229,7 +249,7 @@
           <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
         </div>
         <div class="sub-h">선 굵기 (검은 테두리 캐릭터에만)</div>
-        <div class="pills" id="styles">
+        <div class="pills" id="styles" role="group" aria-label="선 굵기">
           <button data-style="fine">v1 촘촘히</button><button data-style="fill">v2 꽉 채우기</button>
           <button data-style="edge2">v3 두 겹</button><button data-style="edge">v4 한 겹</button><button data-style="single">v5 한 줄</button>
         </div>
@@ -239,21 +259,16 @@
     <section class="panel">
       <div class="ph"><h2>3. 종이에 놓기</h2><small>A4</small></div>
       <div class="sub-h" style="margin-top:0">그림 크기</div>
-      <div class="pills" id="scales"><button data-s="100">꽉 차게</button><button data-s="80">80%</button><button data-s="60">60%</button></div>
+      <div class="pills" id="scales" role="group" aria-label="그림 크기"><button data-s="100">꽉 차게</button><button data-s="80">80%</button><button data-s="60">60%</button></div>
       <label class="sign-row"><input type="checkbox" id="sign"> 아래 여백에 서명 쓰기</label>
       <input class="sign-text" id="sign_text" maxlength="40" spellcheck="false" aria-label="서명 글씨">
-      <p class="hint">서명은 영문·숫자만 써져요. 마침표 대신 - 를 쓰세요.</p>
+      <p class="hint">서명은 영문·숫자·기호만 써져요(한글은 빠져요). 글자 높이 5mm.</p>
     </section>
 
-    <section class="panel">
-      <div class="ph"><h2>AI 선화 히스토리</h2><small id="hcount"></small></div>
-      <div id="hcur"></div>
-      <div class="hphotos" id="hphotos"></div>
-    </section>
   </div>
 
   <section class="panel stage">
-    <div class="statusrow"><span class="dot" id="dot"></span><span id="msg">연결 중...</span></div>
+    <div class="statusrow"><span class="dot" id="dot"></span><span id="msg" role="status" aria-live="polite">연결 중...</span></div>
     <div class="bar"><i id="fill"></i></div>
     <div class="nums" id="nums"></div>
     <div class="actions">
@@ -264,7 +279,8 @@
       <button class="btn" id="pause" disabled title="바로 멈춥니다 (펜이 종이 밖으로 나갈 때)">멈춤</button>
       <button class="btn" id="pause_stroke" disabled title="지금 그리는 선을 끝내고 펜을 든 채 멈춥니다">이 선 끝나고 멈춤</button>
       <button class="btn" id="resume" disabled>재개</button>
-      <button class="btn danger" id="cancel" disabled>취소</button>
+      <button class="btn danger" id="cancel" disabled title="한 번 더 눌러야 취소돼요. 펜을 들고 원점으로 돌아가요">취소</button>
+      <span class="keys hide" id="keys"><kbd>Space</kbd> 멈춤·재개 &nbsp;<kbd>Esc</kbd> 바로 멈춤</span>
       <span class="gap"></span>
       <a class="btn hide" id="gdl" href="#">G-code 받기</a>
       <button class="btn" id="again">새 그림</button>
@@ -274,7 +290,7 @@
     </div>
     <div class="items" id="items"></div>
 
-    <div class="flow">
+    <div class="flow" id="flow">
       <div class="fcol">
         <h3>사진</h3>
         <div class="frame" id="f_src"><div class="ph-empty">사진을 올리면 여기에</div><img id="srcimg" class="hide" alt="올린 사진"></div>
@@ -287,7 +303,7 @@
       <div class="arrow"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h15"/><path d="m13 6 6 6-6 6"/></svg></div>
       <div class="fcol fpaper">
         <h3>펜이 그릴 선 <small id="pen_meta">A4 · 실제 펜 굵기</small></h3>
-        <div class="paper"><canvas id="cv" width="420" height="594"></canvas></div>
+        <div class="paper"><canvas id="cv" width="420" height="594" role="img" aria-label="펜이 그릴 선 미리보기"></canvas><div class="paper-empty" id="paper_empty">그림을 고르면 펜이 그릴 선이<br>실제 펜 굵기로 여기에</div></div>
         <div class="legend"><span><i style="background:#15181d"></i>그린 선</span><span><i style="background:#c9ced6"></i>그릴 선</span><span><i style="background:#d1261d;width:8px;height:8px;border-radius:50%"></i>펜</span></div>
       </div>
     </div>
@@ -304,6 +320,14 @@ async function post(url, body) {
   let j = {}; try { j = await r.json(); } catch (e) {}
   return { ok: r.ok, j };
 }
+// 되돌릴 수 없거나 돈이 드는 버튼은 한 번 더 눌러야 실행 (4초 안에). 브라우저 확인창은 시연 화면을 가린다
+function twoStep(btn, armedText, fn) {
+  if (btn.dataset.armed) { clearTimeout(+btn.dataset.armed); delete btn.dataset.armed; btn.classList.remove('arm'); restore(btn); return fn(); }
+  btn.dataset.orig = btn.dataset.orig || btn.innerHTML;
+  btn.innerHTML = armedText; btn.classList.add('arm');
+  btn.dataset.armed = setTimeout(() => { delete btn.dataset.armed; btn.classList.remove('arm'); restore(btn); }, 4000);
+}
+function restore(btn) { if (btn.dataset.orig) { btn.innerHTML = btn.dataset.orig; delete btn.dataset.orig; } }
 async function upload(f) {
   if (!f) return;
   $('msg').textContent = '올리는 중...';
@@ -336,12 +360,22 @@ document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
   else post('/api/settings', { mode: r.value }).then(poll);
 });
 $('regen').onclick = () => {
-  if (S && S.selected !== null) post('/api/select', { index: S.selected, mode: 'ai', regen: true }).then(poll);
+  if (!S || S.selected === null) return;
+  const go = () => post('/api/select', { index: S.selected, mode: 'ai', regen: true }).then(poll);
+  if (S.ai_model === 'pro') twoStep($('regen'), '한 번 더 누르면 약 210원으로 새로 뽑아요', go); else go();
 };
+function cachedModels() {      // 지금 사진으로 이미 뽑아 둔 모델 → 누르면 돈 없이 히스토리에서
+  const d = S && S.ai_entry && S.ai_entry.digest, p = d && hist.find(x => x.digest === d);
+  return new Set(p ? p.entries.map(e => e.model) : []);
+}
 document.querySelectorAll('#aimodels button').forEach(b => b.onclick = () => {
   const req = { mode: 'ai', ai_model: b.dataset.m };   // 모델을 누르면 AI 선화로 바꾸고 그 모델로 (전에 뽑았으면 히스토리에서)
-  if (S && S.selected !== null) post('/api/select', { index: S.selected, ...req }).then(poll);
-  else post('/api/settings', req).then(poll);
+  if (!(S && S.selected !== null)) return post('/api/settings', req).then(poll);
+  const go = () => post('/api/select', { index: S.selected, ...req }).then(poll);
+  const isPhoto = S.items[S.selected] && S.items[S.selected].kind === 'photo';
+  if (b.dataset.m === 'pro' && isPhoto && S.ai_model !== 'pro' && !cachedModels().has('pro'))
+    twoStep(b, '<span>한 번 더 누르면<small>약 210원으로 뽑아요</small></span>', go);
+  else go();
 });
 // ---------- 카메라 (맥 카메라로 그 자리에서 찍어 올리기) ----------
 let camStream = null;
@@ -372,8 +406,19 @@ let signTimer = null;
 $('sign_text').oninput = e => { clearTimeout(signTimer); signTimer = setTimeout(() => post('/api/settings', { layout: { sign_text: e.target.value } }).then(poll), 600); };
 $('frame').onclick = () => post('/api/control', { action: 'frame' }).then(poll);
 
-$('start').onclick = () => post('/api/start').then(({ok, j}) => { if (!ok) $('msg').textContent = j.error; poll(); });
-['pause','pause_stroke','resume','cancel'].forEach(a => $(a).onclick = () => post('/api/control', { action: a }).then(poll));
+const startNow = () => post('/api/start').then(({ok, j}) => { if (!ok) $('msg').textContent = j.error; poll(); });
+$('start').onclick = () => S && ['done','cancelled'].includes(S.state)
+  ? twoStep($('start'), '한 번 더 누르면 같은 종이에 처음부터', startNow) : startNow();
+['pause','pause_stroke','resume'].forEach(a => $(a).onclick = () => post('/api/control', { action: a }).then(poll));
+$('cancel').onclick = () => twoStep($('cancel'), '한 번 더 누르면 취소', () => post('/api/control', { action: 'cancel' }).then(poll));
+// 키보드: Space 멈춤·재개, Esc 바로 멈춤 (그리는 중에만, 글자 입력 중이 아닐 때)
+document.addEventListener('keydown', e => {
+  if (!S || e.target.closest('input, textarea')) return;
+  if (e.key === 'Escape' && S.state === 'drawing') { e.preventDefault(); post('/api/control', { action: 'pause' }).then(poll); }
+  if (e.key === ' ' && ['drawing','paused'].includes(S.state)) {
+    e.preventDefault(); post('/api/control', { action: S.state === 'drawing' ? 'pause' : 'resume' }).then(poll);
+  }
+});
 document.querySelectorAll('#mctl [data-a]').forEach(b => b.onclick = () => post('/api/control', { action: b.dataset.a }).then(poll));
 $('connect').onclick = () => post('/api/connect').then(poll);
 $('again').onclick = async () => { await post('/api/reset'); $('file').value = ''; poll(); };
@@ -386,7 +431,10 @@ const KIND = { ai:'AI 선화 그대로', vector:'SVG 그대로', character:'테�
 const cv = $('cv'), ctx = cv.getContext('2d');
 function sizeCanvas() {
   const box = cv.parentElement.clientWidth - 2;
-  const W = Math.max(200, Math.min(520, box)), H = W * paper[1] / paper[0];
+  // 프로젝터(1280×720)에서도 A4 전체와 원점의 펜이 화면 안에 들어오게 높이도 맞춘다
+  const top = cv.parentElement.getBoundingClientRect().top + window.scrollY - document.querySelector('.top').offsetHeight;
+  const hMax = Math.max(260, window.innerHeight - document.querySelector('.top').offsetHeight - Math.min(top, 330) - 60);
+  const W = Math.max(180, Math.min(560, box, hMax * paper[0] / paper[1])), H = W * paper[1] / paper[0];
   const dpr = window.devicePixelRatio || 1;
   cv.style.width = W + 'px'; cv.style.height = H + 'px';
   cv.width = W * dpr; cv.height = H * dpr;
@@ -445,7 +493,12 @@ function cell(digest, e, sel) {
   b.title = `${MODEL_NAME[e.model] || e.model} · ${e.time}${e.note ? ' · ' + e.note : ''}`;
   b.innerHTML = `<img loading="lazy" src="/ai_hist/${digest}/${e.file}" alt=""><span><b>${MODEL_NAME[e.model] || e.model}</b>${hm(e.time)}</span>`;
   b.disabled = busyNow();
-  b.onclick = () => post('/api/history/use', { digest, file: e.file }).then(({ok, j}) => { if (!ok) $('msg').textContent = j.error; poll(); });
+  b.onclick = () => post('/api/history/use', { digest, file: e.file }).then(({ok, j}) => {
+    if (!ok) $('msg').textContent = j.error;
+    const st = document.querySelector('.stage').getBoundingClientRect();
+    if (st.top < 0 || st.top > window.innerHeight * .4) document.querySelector('.stage').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    poll();
+  });
   return b;
 }
 function busyNow() { return !!S && ['detecting','working','drawing','paused','cancelling'].includes(S.state); }
@@ -485,34 +538,52 @@ function render(s) {
   S = s;
   if (s.paper) paper = s.paper;
   const st = s.state;
-  $('msg').textContent = s.msg;
-  $('dot').className = 'dot ' + ({detecting:'busy', working:'busy', drawing:'busy', cancelling:'busy', paused:'pause', error:'err', done:'ok', ready:'ok'}[st] || '');
   const drawingish = ['drawing','paused','cancelling'].includes(st);
   const busy = drawingish || ['detecting','working'].includes(st);
   const job = s.job;
-  $('fill').style.width = (job ? job.progress : 0) + '%';
+  const m = s.machine, conn = m.connected, alarm = conn && (m.alarm || m.state === 'Alarm');
+  // 그리지 않을 때는 기계 문제가 먼저 보이게: 무대가 「준비됐어요」인데 기계가 끊겨 있으면 누르다 실패한다
+  const blocker = drawingish ? null : !conn ? (m.port || m.error ? '플로터 연결이 끊겼어요. USB를 꽂고 위의 「다시 연결」을 눌러 주세요' : null)
+    : alarm ? (m.homing ? '플로터가 경보 상태예요. 위의 「원점 찾기」를 눌러 주세요' : '플로터가 경보 상태예요. 펜이 걸렸는지 보고 위의 「경보 풀기」를 눌러 주세요') : null;
+  $('msg').textContent = blocker || s.msg;
+  $('msg').classList.toggle('err', !!blocker || st === 'error');
+  $('dot').className = 'dot ' + (blocker ? 'err' : ({detecting:'busy', working:'busy', drawing:'busy', cancelling:'busy', paused:'pause', error:'err', done:'ok', ready:'ok'}[st] || ''));
+  $('fill').style.width = (job && st !== 'cancelled' ? job.progress : 0) + '%';
   let nums = '';
   if (s.info && !job) nums = `<span>예상 <b>${fmt(s.info.seconds)}</b></span><span>선 <b>${s.info.lines}</b>개</span><span>길이 <b>${s.info.length_m}</b> m</span>` + (s.info.kind ? `<span>${KIND[s.info.kind] || ''}</span>` : '');
-  if (job) nums = `<span>진행 <b>${Math.floor(job.progress)}%</b></span><span>지난 시간 <b>${fmt(job.elapsed)}</b></span>` + (st === 'done' ? '' : `<span>남은 시간 약 <b>${fmt(job.remaining)}</b></span>`);
+  if (job) nums = st === 'cancelled' ? `<span>취소함 · <b>${Math.floor(job.progress)}%</b>까지 그림</span>`
+    : `<span>진행 <b>${Math.floor(job.progress)}%</b></span><span>지난 시간 <b>${fmt(job.elapsed)}</b></span>` + (['drawing','paused'].includes(st) ? `<span>남은 시간 약 <b>${fmt(job.remaining)}</b></span>` : '');
   $('nums').innerHTML = nums;
 
-  // 기계 (위 막대)
-  const m = s.machine, conn = m.connected, alarm = conn && (m.alarm || m.state === 'Alarm');
+  // 기계 (위 막대). GRBL 원어 상태는 말로 옮긴다
+  const MST = { Idle:'대기', Run:'움직이는 중', Hold:'멈춤', Jog:'이동', Alarm:'경보', Door:'문 열림', Check:'점검', Home:'원점 찾는 중', Sleep:'절전' };
+  const mst = MST[(m.state || '').split(':')[0]] || m.state;
   $('hw').innerHTML = `<span class="chip ${alarm ? 'alarm' : conn ? 'on' : 'off'}"><i></i>${alarm ? '경보' : conn ? '플로터 연결됨' : '플로터 연결 안 됨'}</span>`
-    + (conn ? `<span>${m.state} · 펜 ${m.pen_down ? '내림' : '올림'}</span>` : (m.error ? '<span>USB를 꽂고 다시 연결</span>' : ''))
-    + (conn && m.pos ? `<span>X ${m.pos[0]} · Y ${m.pos[1]}</span>` : '');
-  document.querySelectorAll('#mctl [data-a]').forEach(b => { if (b.id !== 'unlock') b.disabled = !conn || busy; });
+    + (conn ? `<span>${mst} · 펜 ${m.pen_down ? '내림' : '올림'}</span>` : (m.error ? '<span>USB를 꽂고 다시 연결</span>' : ''))
+    + (conn && m.pos && !drawingish ? `<span>X ${Math.round(m.pos[0])} · Y ${Math.round(m.pos[1])} mm</span>` : '');
+  document.querySelectorAll('#mctl [data-a]').forEach(b => { if (b.id !== 'unlock') b.disabled = !conn || busy || alarm; });   // 경보 중엔 GRBL 이 명령을 안 받는다
   $('unlock').classList.toggle('hide', !alarm);
   $('unlock').textContent = m.homing ? '원점 찾기' : '경보 풀기';
   $('connect').classList.toggle('hide', conn || !m.port && !m.error);
 
-  // 동작 버튼
-  $('start').disabled = !(conn && ['ready','done','cancelled'].includes(st));
-  $('start_t').textContent = ['done','cancelled'].includes(st) ? '다시 그리기' : '그리기 시작';
-  $('frame').disabled = !(conn && ['ready','done','cancelled'].includes(st) && s.paths);
+  // 동작 버튼: 상태마다 주 버튼 한 자리. 그리는 중엔 「멈춤」이 가장 크게, 다 그리면 「새 그림」이 주인공
+  const after = ['done','cancelled'].includes(st);
+  const vis = (id, on) => $(id).classList.toggle('hide', !on);
+  vis('start', !drawingish); vis('frame', !drawingish);
+  vis('pause', st === 'drawing'); vis('pause_stroke', st === 'drawing'); vis('resume', st === 'paused');
+  vis('cancel', ['drawing','paused'].includes(st)); vis('keys', ['drawing','paused'].includes(st));
+  $('pause').className = 'btn stop' + ($('pause').classList.contains('hide') ? ' hide' : '');
+  $('resume').className = 'btn stop' + ($('resume').classList.contains('hide') ? ' hide' : '');
+  $('start').classList.toggle('ghost', after);
+  $('again').classList.toggle('primary', after);
+  $('start').disabled = !(conn && !alarm && ['ready','done','cancelled'].includes(st));
+  if (!$('start').dataset.armed) $('start_t').textContent = after ? '같은 그림 다시 그리기' : '그리기 시작';
+  $('frame').disabled = !(conn && !alarm && ['ready','done','cancelled'].includes(st) && s.paths);
+  $('flow').classList.toggle('focus', drawingish || st === 'done');
+  $('paper_empty').classList.toggle('hide', !!s.paths);
   $('cam_open').disabled = busy;
   const lay = s.layout || { scale:100, sign:false, sign_text:'' };
-  document.querySelectorAll('#scales button').forEach(b => { b.className = +b.dataset.s === lay.scale ? 'sel' : ''; b.disabled = busy; });
+  document.querySelectorAll('#scales button').forEach(b => { b.className = +b.dataset.s === lay.scale ? 'sel' : ''; b.disabled = busy; b.setAttribute('aria-pressed', +b.dataset.s === lay.scale); });
   $('sign').checked = lay.sign; $('sign').disabled = busy;
   if (document.activeElement !== $('sign_text')) $('sign_text').value = lay.sign_text;
   $('sign_text').disabled = busy || !lay.sign;
@@ -521,7 +592,7 @@ function render(s) {
   $('resume').disabled = st !== 'paused';
   $('cancel').disabled = !['drawing','paused'].includes(st);
   $('again').disabled = busy;
-  $('steps').classList.toggle('hide', drawingish || st === 'done');
+  $('steps').classList.toggle('gone', drawingish || st === 'done');   // 자리는 남겨 무대가 튀지 않게
   drop.style.pointerEvents = busy ? 'none' : ''; drop.style.opacity = busy ? .5 : 1;
   document.querySelectorAll('#presets button').forEach(b => b.disabled = busy);
   $('gdl').classList.toggle('hide', !s.gcode); if (s.gcode) $('gdl').href = s.gcode;
@@ -534,7 +605,9 @@ function render(s) {
   const detUrl = aiShown || (s.mode === 'ai' && s.detected && s.ai_entry) ? s.detected : (s.detected || null);
   setImg($('det'), $('f_det'), generating ? null : detUrl, $('det_empty'));
   $('det_empty').textContent = generating ? 'AI가 그리는 중...' : 'AI 선화가 여기에';
-  $('detlabel').firstChild.textContent = aiShown || generating ? 'AI가 그린 선화 ' : '찾은 대상 ';
+  const aiLabel = aiShown || generating || (s.mode === 'ai' && !s.detected);
+  $('detlabel').firstChild.textContent = aiLabel ? 'AI가 그린 선화 ' : '찾은 대상 ';
+  if (!generating) $('det_empty').textContent = aiLabel ? 'AI 선화가 여기에' : '찾은 대상이 여기에';
   $('det_meta').textContent = aiShown && s.ai_entry ? (MODEL_NAME[s.ai_model] || s.ai_model) : '';
   $('pen_meta').textContent = s.info && s.info.pen_mm ? `A4 · 펜 ${s.info.pen_mm}mm 그대로` : 'A4 · 실제 펜 굵기';
 
@@ -545,8 +618,15 @@ function render(s) {
   if (s.mode !== 'ai') $('adv').open = true;
   const r = document.querySelector(`input[name=mode][value="${s.mode}"]`); if (r) r.checked = true;
   document.querySelectorAll('input[name=mode]').forEach(x => x.disabled = busy);
-  document.querySelectorAll('#aimodels button').forEach(b => { b.className = b.dataset.m === s.ai_model ? 'sel' : ''; b.disabled = busy; b.setAttribute('aria-pressed', b.dataset.m === s.ai_model); });
-  document.querySelectorAll('#styles button').forEach(b => { b.className = b.dataset.style === s.style ? 'sel' : ''; b.disabled = busy; });
+  const cached = cachedModels();
+  document.querySelectorAll('#aimodels button').forEach(b => {
+    if (b.dataset.armed) return;
+    b.className = b.dataset.m === s.ai_model ? 'sel' : ''; b.disabled = busy; b.setAttribute('aria-pressed', b.dataset.m === s.ai_model);
+    const sm = b.querySelector('small'); sm.dataset.cost = sm.dataset.cost || sm.textContent;
+    const free = cached.has(b.dataset.m) && b.dataset.m !== s.ai_model;
+    sm.textContent = free ? '뽑아 둔 것 있음 · 무료' : sm.dataset.cost; sm.classList.toggle('free', free);
+  });
+  document.querySelectorAll('#styles button').forEach(b => { b.className = b.dataset.style === s.style ? 'sel' : ''; b.disabled = busy; b.setAttribute('aria-pressed', b.dataset.style === s.style); });
   $('items').innerHTML = '';
   if (s.items.length > 1) s.items.forEach((it, i) => {
     const b = document.createElement('button');

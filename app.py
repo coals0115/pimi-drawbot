@@ -327,6 +327,9 @@ def start_drawing():
     g = G["grbl"]
     if not g or not g.connected:
         return False, "플로터가 연결돼 있지 않아요"
+    m = S["machine"]
+    if m.get("alarm") or m.get("state") == "Alarm":   # 경보 중엔 GRBL 이 움직이지 않는다 (12-13 화면 검토)
+        return False, "플로터가 경보 상태예요. 위의 「경보 풀기」를 먼저 눌러 주세요"
     with lock:            # 「그리기 시작」을 두 번 눌러도 작업은 하나만 (검사와 상태 바꾸기를 한 번에)
         if S["state"] not in ("ready", "done", "cancelled") or not work["gcode"] or job_active():
             return False, "그릴 준비가 안 됐어요"
