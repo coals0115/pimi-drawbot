@@ -17,40 +17,49 @@ index e761cab..376982d 100644
  
  #ifdef VARIABLE_SPINDLE
 diff --git a/grbl/stepper.c b/grbl/stepper.c
-index 8e0b151..8daba51 100644
+index 8e0b151..5b820a4 100644
 --- a/grbl/stepper.c
 +++ b/grbl/stepper.c
-@@ -21,6 +21,10 @@
+@@ -21,6 +21,11 @@
  
  #include "grbl.h"
  
-+// 이 기계는 Y 모터가 둘이고 둘째가 확장 보드 Z 칸에 꽂혀 있다 (펜은 서보라 Z 축을 안 쓴다).
-+// 켜 두면 Z 칸이 Y 를 따라 반대 방향으로 같이 돈다. A 칸으로 옮기고 복제 점퍼를 끼울 필요가 없다.
-+#define Z_SLOT_FOLLOWS_Y
++// 이 기계의 배선: 펜을 막대 따라 옮기는 모터 1개가 Y 칸, 막대를 앞뒤로 옮기는 모터 2개가 X 칸과 Z 칸.
++// 켜 두면 축 X(펜)는 Y 칸으로, 축 Y(막대)는 X 칸 + Z 칸(반대 방향)으로 나간다. 선을 옮겨 꽂을 필요가 없다.
++// 펜은 서보라 Z 축은 쓰지 않는다.
++#define PIMI_SLOT_REMAP
 +
  
  // Some useful constants.
  #define DT_SEGMENT (1.0/(ACCELERATION_TICKS_PER_SECOND*60.0)) // min/segment
-@@ -373,6 +377,11 @@ ISR(TIMER1_COMPA_vect)
+@@ -373,6 +378,15 @@ ISR(TIMER1_COMPA_vect)
          st.counter_x = st.counter_y = st.counter_z = (st.exec_block->step_event_count >> 1);
        }
        st.dir_outbits = st.exec_block->direction_bits ^ dir_port_invert_mask;
-+      #ifdef Z_SLOT_FOLLOWS_Y
-+        // Z 칸 모터는 Y 모터 둘째다. 마주 보고 달려 있어서 Y 와 반대 방향 신호를 준다.
-+        if (st.dir_outbits & (1<<Y_DIRECTION_BIT)) { st.dir_outbits &= ~(1<<Z_DIRECTION_BIT); }
-+        else { st.dir_outbits |= (1<<Z_DIRECTION_BIT); }
++      #ifdef PIMI_SLOT_REMAP
++        { // 축 X(펜) -> Y 칸.  축 Y(막대) -> X 칸 + Z 칸(마주 보고 달려 반대 방향)
++          uint8_t d = st.dir_outbits;
++          uint8_t o = d & ~((1<<X_DIRECTION_BIT)|(1<<Y_DIRECTION_BIT)|(1<<Z_DIRECTION_BIT));
++          if (d & (1<<X_DIRECTION_BIT)) { o |= (1<<Y_DIRECTION_BIT); }
++          if (d & (1<<Y_DIRECTION_BIT)) { o |= (1<<X_DIRECTION_BIT); } else { o |= (1<<Z_DIRECTION_BIT); }
++          st.dir_outbits = o;
++        }
 +      #endif
        #ifdef ENABLE_DUAL_AXIS
          st.dir_outbits_dual = st.exec_block->direction_bits_dual ^ dir_port_invert_mask_dual;
        #endif
-@@ -467,6 +476,11 @@ ISR(TIMER1_COMPA_vect)
+@@ -467,6 +481,15 @@ ISR(TIMER1_COMPA_vect)
      if ( ++segment_buffer_tail == SEGMENT_BUFFER_SIZE) { segment_buffer_tail = 0; }
    }
  
-+  #ifdef Z_SLOT_FOLLOWS_Y
-+    // Y 가 한 스텝 갈 때 Z 칸도 같이 한 스텝. 원점 찾기 잠금 뒤에 넣어야 원점을 찾을 때도 같이 간다.
-+    if (st.step_outbits & (1<<Y_STEP_BIT)) { st.step_outbits |= (1<<Z_STEP_BIT); }
-+    else { st.step_outbits &= ~(1<<Z_STEP_BIT); }
++  #ifdef PIMI_SLOT_REMAP
++    { // 원점 찾기 잠금 뒤에 넣어야 원점을 찾을 때도 같은 칸으로 간다.
++      uint8_t b = st.step_outbits;
++      uint8_t o = 0;
++      if (b & (1<<X_STEP_BIT)) { o |= (1<<Y_STEP_BIT); }
++      if (b & (1<<Y_STEP_BIT)) { o |= (1<<X_STEP_BIT)|(1<<Z_STEP_BIT); }
++      st.step_outbits = o;
++    }
 +  #endif
    st.step_outbits ^= step_port_invert_mask;  // Apply step port invert mask
    #ifdef ENABLE_DUAL_AXIS

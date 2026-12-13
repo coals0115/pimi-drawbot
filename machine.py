@@ -26,7 +26,8 @@ DEFAULTS = {
         "z_speed": 2000,          # z: 펜 오르내림 속도 mm/min
         "down_delay": 0.15,       # 펜이 종이에 닿을 때까지 기다리는 시간 (초)
         "up_delay": 0.15,         # 펜이 다 올라갈 때까지 기다리는 시간 (초)
-        "pause_lifts_pen": True,  # 멈춤 동안 펜을 들어 잉크 번짐을 막기 (servo 만, GRBL 0x9E)
+"fill_lines": True,       # 굵은 선을 원본 굵기만큼 채워 그리기. False 면 모든 선을 가운데 한 줄로만 (빠름)
+                "pause_lifts_pen": True,  # 멈춤 동안 펜을 들어 잉크 번짐을 막기 (servo 만, GRBL 0x9E)
         "width_mm": 0.3,          # 펜 선 굵기 mm. 「사진 그대로」 방식이 줄 간격·명암을 이 값으로 맞춘다.
                                   # 가늘수록 사진이 정교해지고 오래 걸린다 (0.2mm 펜·A4 사진 약 1시간 반)
     },

@@ -368,14 +368,14 @@ def extract_paths(img, mask, detail=False, ink=None, mode=None, kind=None):
         if not detail:
             cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
             return [(c[:, 0, :], True) for c in cnts if cv2.contourArea(c) > 0.002 * mask.size]
-        return solid_ink_paths(ink)
+        return ink_paths(ink)
     if detail and kind == "photo" and os.environ.get("DRAWBOT_PHOTO", "lineart") == "lineart":
         import lineart
         if lineart.available():
             try:
                 print("실사 사진 → 선화 모델로 선 뽑기 (선 굵기 그대로 채움)")
                 # 예전에는 선화를 가운데 한 줄로 깎아(thin) 그려 얼굴이 가늘고 흐릿했다. 캐릭터처럼 굵기 그대로 채운다
-                return solid_ink_paths(lineart.ink(img, mask))
+                return ink_paths(lineart.ink(img, mask))
             except Exception as e:              # 모델을 못 받는 등: 예전 방식으로
                 print(f"선화 모델 실패 → 색 경계로: {e}")
 
@@ -526,6 +526,14 @@ def round_blob(comp, max_aspect=2.0):
 
 
 SOLID_UPSCALE = 4             # 꽉 찬 선: 선 영역을 이만큼 키우고 흐려 픽셀 계단을 없앤 뒤 딴다
+
+
+def ink_paths(ink, cfg=None):
+    """진한 선을 그릴 길. machine.json 의 pen.fill_lines 가 false 면 굵기와 상관없이 가운데 한 줄만 긋는다.
+    채워 그리면 굵은 선이 원본처럼 굵게 나오지만 펜이 같은 자리를 여러 번 오간다 (실물에서 너무 오래 걸렸다)"""
+    if (cfg or CFG)["pen"].get("fill_lines", True):
+        return solid_ink_paths(ink, cfg)
+    return lineart_paths(ink)
 
 
 def solid_ink_paths(ink, cfg=None):
