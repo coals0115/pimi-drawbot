@@ -13,7 +13,7 @@
 처음 쓸 때 models/ 에 내려받는다. onnxruntime 만 있으면 맥·윈도 CPU 로 장당 1초 안쪽.
 
 모델에 넣기 전에 사진을 손본다(prepare): 대상 밖을 흰색으로 칠하고, 얼굴이 있으면 머리·어깨만 잘라
-모델 입력(512×512)을 얼굴에 쓰게 하고, 피부결은 뭉개고 밝기는 고르게 맞춘다.
+모델 입력(512×512)을 얼굴에 쓰게 하고, 피부결을 살짝 뭉갠다.
 12-13 실측: 우주인 사진(얼굴이 작음)은 자르기 전에 눈이 거의 안 보이다가 자른 뒤 눈·입이 또렷해졌다.
 DRAWBOT_PREP=0 이면 손질 없이 예전처럼 원본을 통째로 넣는다.
 """
@@ -108,13 +108,14 @@ def face_box(img):
     return max(boxes, key=lambda b: b[2] * b[3]) if boxes else None
 
 
-def head_shoulders(shape, box, scale=2.6):
-    """얼굴 상자 → 머리카락·어깨까지 들어오는 정사각형 범위 (x0, y0, x1, y1)"""
+def head_shoulders(shape, box, scale=2.4):
+    """얼굴 상자 → 머리카락·어깨까지 들어오는 정사각형 범위 (x0, y0, x1, y1).
+    12-13 비교: 2.2배는 얼굴선이 가장 또렷했지만 머리 위가 잘렸고, 2.6배는 얼굴이 작아졌다"""
     x, y, w, h = box
     side = max(w, h) * scale
-    cx, cy = x + w / 2, y + h * 0.55                         # 얼굴 가운데보다 살짝 아래: 머리 위보다 어깨를 더
+    cx, cy = x + w / 2, y + h * 0.55                         # 얼굴 가운데보다 살짝 아래
     H, W = shape[:2]
-    x0, y0 = max(0, int(cx - side / 2)), max(0, int(cy - side * 0.45))
+    x0, y0 = max(0, int(cx - side / 2)), max(0, int(cy - side * 0.5))   # 머리카락이 안 잘리게 위로 절반
     return x0, y0, min(W, int(x0 + side)), min(H, int(y0 + side))
 
 
@@ -125,11 +126,9 @@ def whiten(img, mask):
 
 
 def smooth_light(img):
-    """피부결·잡티는 뭉개고 경계는 살린다(bilateral 2번). 밝기 채널만 고르게(CLAHE) 해 한쪽 그림자가 선이 되는 것을 줄인다"""
-    s = cv2.bilateralFilter(cv2.bilateralFilter(img, 9, 40, 9), 9, 40, 9)
-    l, a, b = cv2.split(cv2.cvtColor(s, cv2.COLOR_BGR2LAB))
-    l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l)
-    return cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2BGR)
+    """피부결·잡티는 뭉개고 경계는 살린다(bilateral 1번).
+    12-13 비교(얼굴 사진 2장): 2번 겹치고 밝기 고르기(CLAHE)까지 하면 볼에 잔선이 늘었다. 1번만 할 때 가장 깨끗했다"""
+    return cv2.bilateralFilter(img, 9, 40, 7)
 
 
 def prepare(img, mask=None):

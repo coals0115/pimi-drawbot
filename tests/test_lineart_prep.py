@@ -7,7 +7,7 @@ import lineart
 def test_head_shoulders_square_inside_image():
     x0, y0, x1, y1 = lineart.head_shoulders((1000, 800, 3), (300, 200, 100, 100))
     assert 0 <= x0 < x1 <= 800 and 0 <= y0 < y1 <= 1000
-    assert x1 - x0 == y1 - y0 == 260                       # 얼굴 100px × 2.6
+    assert x1 - x0 == y1 - y0 == 240                       # 얼굴 100px × 2.4
     assert x0 < 300 and x1 > 400 and y0 < 200 and y1 > 300  # 얼굴이 범위 안
 
 
@@ -17,7 +17,7 @@ def test_prepare_crops_to_face_and_whitens(monkeypatch):
     mask[100:500, 100:300] = 255
     monkeypatch.setattr(lineart, "face_box", lambda im: (150, 120, 100, 100))
     out, m = lineart.prepare(img, mask)
-    assert out.shape[:2] == m.shape == (260, 260)
+    assert out.shape[:2] == m.shape == (240, 240)
     assert out[2, 2].min() > 240                            # 대상 밖은 흰색
     assert out[130, 130].max() < 120                        # 대상 안은 그대로 어두움
 
