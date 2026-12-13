@@ -389,7 +389,8 @@ def extract_paths(img, mask, detail=False, ink=None, mode=None, kind=None):
             try:
                 print("실사 사진 → 선화 모델로 선 뽑기 (선 굵기 그대로 채움)")
                 # 예전에는 선화를 가운데 한 줄로 깎아(thin) 그려 얼굴이 가늘고 흐릿했다. 캐릭터처럼 굵기 그대로 채운다
-                return ink_paths(lineart.ink(img, mask))
+                im, m = lineart.prepare(img, mask)   # 배경 흰색·얼굴 자르기·피부결 뭉개기
+                return ink_paths(lineart.ink(im, m))
             except Exception as e:              # 모델을 못 받는 등: 예전 방식으로
                 print(f"선화 모델 실패 → 색 경계로: {e}")
 
