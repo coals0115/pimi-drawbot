@@ -628,6 +628,29 @@ def solid_ink_paths(ink, cfg=None, max_levels=None, pen_mm=None):
     return paths
 
 
+def ai_line_paths(img, thr=170):
+    """AI 가 다시 그린 선화(흰 바탕 검은 선) → 선 하나를 가운데 한 줄로. 원본 그대로 그리는 게 목적이라
+    캐릭터 경로의 「옅은 색칠 빼기」「짧은 선 버리기」를 하지 않는다.
+    12-13: 캐릭터 경로(v5)로 그리면 가장자리가 회색인 코 선이 빠지고 눈썹·눈 디테일이 사라졌다.
+    펜보다 굵게 꽉 찬 덩어리(눈동자 등)는 테두리를 한 바퀴 돌고 가운데 선도 긋는다"""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    ink = (cv2.GaussianBlur(gray, (3, 3), 0) < thr).astype(np.uint8) * 255
+    ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))   # 선의 작은 틈 메우기
+    ink = remove_specks(ink)
+    paths = []
+    # 선 굵기의 몇 배로 두꺼운 곳(꽉 찬 눈동자·단추)은 테두리도 그려 모양을 살린다
+    dt = cv2.distanceTransform((ink > 0).astype(np.uint8), cv2.DIST_L2, 3)
+    stroke = float(np.median(dt[dt > 0])) if (dt > 0).any() else 1.0
+    blobs = ((dt > stroke * 3.5).astype(np.uint8) * 255)          # 선이 만나는 곳은 조금만 두꺼워서 빠진다
+    if blobs.any():
+        blobs = cv2.dilate(blobs, np.ones((3, 3), np.uint8), iterations=max(1, int(stroke * 2)))
+        blobs &= ink
+        cnts, _ = cv2.findContours(blobs, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        paths += [(c[:, 0, :], True) for c in cnts if cv2.contourArea(c) > (stroke * 5) ** 2]
+    paths += trace_lines(prune(thin(ink), 2), min_px=3)
+    return paths
+
+
 def lineart_paths(ink):
     """선화의 선들을 한 줄씩. 눈처럼 꽉 찬 작은 점은 동그라미로"""
     paths = []
@@ -1369,6 +1392,19 @@ def build(img, obj, mode="detail", cfg=None):
         info = {"lines": len(paths), "length_m": path_length(paths) / 1000,
                 "pen_up_m": pen_up_length(paths) / 1000, "seconds": sec,
                 "lines_before": len(paths), "pen_up_before_m": pen_up_length(paths) / 1000, "seconds_before": sec}
+        return paths, gcode, info
+    if obj.get("kind") == "ai":              # AI 선화: 그림의 선을 빠짐없이 그대로 (genline.py)
+        mm = to_mm(ai_line_paths(img), cfg)
+        mm = [p for p in mm if path_length([p]) >= 0.4]
+        if not mm:
+            raise RuntimeError("그릴 선이 없음 (AI 선화가 비었음)")
+        before = order_paths(mm)
+        paths = optimize(mm)
+        gcode = make_gcode(paths, cfg)
+        info = {"lines": len(paths), "length_m": path_length(paths) / 1000,
+                "pen_up_m": pen_up_length(paths) / 1000, "seconds": estimate_seconds(gcode, cfg),
+                "lines_before": len(before), "pen_up_before_m": pen_up_length(before) / 1000,
+                "seconds_before": estimate_seconds(make_gcode(before, cfg), cfg)}
         return paths, gcode, info
     raw = extract_paths(img, obj["mask"], ink=obj.get("ink"), mode=mode, kind=obj.get("kind"))
     mm = to_mm(raw, cfg)

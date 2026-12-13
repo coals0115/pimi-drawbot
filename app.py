@@ -167,7 +167,7 @@ def build_job(k):
             if m not in work["ai"]:
                 update(msg=f"AI({genline.MODELS[m][1]})가 사진을 선화로 다시 그리는 중...")
                 gen = db.fit_size(genline.generate(work["img"], m))
-                gobj = db.detect_objects(gen)[0]
+                gobj = {**db.detect_objects(gen)[0], "kind": "ai"}   # AI 선화 전용 경로: 선을 빠짐없이 그대로
                 work["ai"][m] = (gen, gobj)
             gen, obj = work["ai"][m]
             db.save_detections(gen, [obj], os.path.join(OUT, "detected.png"))
@@ -697,7 +697,7 @@ $('connect').onclick = () => post('/api/connect').then(poll);
 $('again').onclick = async () => { await post('/api/reset'); $('file').value = ''; poll(); };
 
 function fmt(s) { s = Math.max(0, Math.round(s)); return s >= 60 ? `${Math.floor(s/60)}분 ${String(s%60).padStart(2,'0')}초` : `${s}초`; }
-const KIND = { vector:"SVG 그대로", character:"테두리 있는 캐릭터", lineart:'선 그림', illustration:'그림', photo:'실사 사진' };
+const KIND = { ai:'AI 선화 그대로', vector:"SVG 그대로", character:"테두리 있는 캐릭터", lineart:'선 그림', illustration:'그림', photo:'실사 사진' };
 
 // ---------- 종이 그림 ----------
 const cv = $('cv'), ctx = cv.getContext('2d');
