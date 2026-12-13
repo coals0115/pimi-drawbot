@@ -40,6 +40,7 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
     "paths": None,         # 그릴 선 (mm) 주소 — 화면에서 직접 그림
     "gcode": None,
     "mode": "auto",
+    "ai_model": "pro",     # AI 선화 모델 (genline.MODELS 키)
     "style": db.line_style(),   # 진한 선 긋는 방식 (fill / edge2 / edge / single)
     "colors": None,
     "info": None,          # 선 개수, 길이, 예상 시간
@@ -48,8 +49,10 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
     "job": None,           # 그리는 중 정보
     "ver": 0,
 }
-work = {"img": None, "items": [], "gcode": None, "path_of_line": None, "ai": None}   # ai: (선화 그림, 대상) 캐시
+work = {"img": None, "items": [], "gcode": None, "path_of_line": None, "ai": {}}   # ai: 모델 → (선화 그림, 대상)
 MODES = ("ai", "auto", "photo", "photo_nobg", "outline", "detail", "color")
+AI_MODELS = ("klein", "nano2", "pro")          # genline.MODELS 키 (genline 은 AI 선화를 고를 때만 불러온다)
+AI_SAMPLE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets", "ai_samples")
 G = {"grbl": None, "job": None, "port_arg": None, "fake_speed": 1.0}
 
 
@@ -125,7 +128,7 @@ def handle_upload(data):
         update(state="error", msg=f"대상 찾기 실패: {e}")
         return 500, {"error": str(e)}
     db.save_detections(img, items, os.path.join(OUT, "detected.png"))
-    work["img"], work["items"], work["ai"] = img, items, None
+    work["img"], work["items"], work["ai"] = img, items, {}
     update(state="detected", msg="그릴 대상과 방식을 고르세요",
            items=[{"name": o["name"], "conf": round(o["conf"], 2), "kind": o.get("kind")} for o in items],
            detected=f"/out/detected.png?v={time.time():.0f}")
@@ -135,12 +138,14 @@ def handle_upload(data):
 
 
 # ---------------- 2. 고르기 → 선 → 미리보기 ----------------
-def select(k, mode=None, style=None):
+def select(k, mode=None, style=None, ai_model=None):
     with lock:
         if S["state"] in BUSY or not (0 <= k < len(work["items"])):
             return False
         if mode in MODES:
             S["mode"] = mode
+        if ai_model in AI_MODELS:
+            S["ai_model"] = ai_model
         if style in db.LINE_STYLES:               # 화면의 버전 버튼. 다 그리면 machine.json 에도 남는다
             S["style"] = style
             db.CFG["pen"]["line_style"] = style
@@ -157,15 +162,16 @@ def build_job(k):
             mode = "svg"
             paths, gcode, info, _ = db.build_svg(obj["svg"])
         elif S["mode"] == "ai":                   # AI 가 선화로 다시 그린 그림을 캐릭터처럼 그대로 따라 그림
-            if work["ai"] is None:
-                import genline
-                update(msg="AI가 사진을 선화로 다시 그리는 중... (약 20초)")
-                gen = db.fit_size(genline.generate(work["img"]))
+            import genline
+            m = S["ai_model"]
+            if m not in work["ai"]:
+                update(msg=f"AI({genline.MODELS[m][1]})가 사진을 선화로 다시 그리는 중...")
+                gen = db.fit_size(genline.generate(work["img"], m))
                 gobj = db.detect_objects(gen)[0]
-                db.save_detections(gen, [gobj], os.path.join(OUT, "detected.png"))
-                work["ai"] = (gen, gobj)
-                update(detected=f"/out/detected.png?v={time.time():.0f}")
-            gen, obj = work["ai"]
+                work["ai"][m] = (gen, gobj)
+            gen, obj = work["ai"][m]
+            db.save_detections(gen, [obj], os.path.join(OUT, "detected.png"))
+            update(detected=f"/out/detected.png?v={time.time():.3f}")
             mode = "detail"
             paths, gcode, info = db.build(gen, obj, mode)
         else:
@@ -422,6 +428,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif path.startswith("/ai_sample/"):
+            name = os.path.basename(path)
+            fp = os.path.join(AI_SAMPLE_DIR, name)
+            if not os.path.isfile(fp):
+                return self.send_error(404)
+            with open(fp, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         elif path == "/api/status":
             with lock:
                 self.send_json(200, dict(S))
@@ -463,9 +481,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(404, {"error": "그런 프리셋이 없어요"})
             code, obj = handle_upload(data)
             return self.send_json(code, obj)
+        if path == "/api/settings":               # 사진을 올리기 전에 방식·AI 모델만 바꿔 둔다
+            with lock:
+                if req.get("mode") in MODES:
+                    S["mode"] = req["mode"]
+                if req.get("ai_model") in AI_MODELS:
+                    S["ai_model"] = req["ai_model"]
+                S["ver"] += 1
+            return self.send_json(200, {"ok": True})
         if path == "/api/select":
             try:
-                ok = select(int(req["index"]), req.get("mode"), req.get("style"))
+                ok = select(int(req["index"]), req.get("mode"), req.get("style"), req.get("ai_model"))
             except (KeyError, ValueError):
                 return self.send_json(400, {"error": "번호가 이상해요"})
             self.send_json(200 if ok else 409, {"ok": ok})
@@ -524,6 +550,11 @@ PAGE = r"""<!doctype html>
   .items button.sel { background:var(--accent); color:#fff; border-color:var(--accent); }
   .mode { display:flex; flex-direction:column; gap:6px; font-size:14px; }
   .mode label { cursor:pointer; } .mode input { margin-right:6px; }
+  .aimodels { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin:2px 0 6px 22px; }
+  .aimodels button { display:flex; flex-direction:column; align-items:center; gap:3px; padding:5px; font-size:11px; line-height:1.3; background:#fff; border:2px solid #ddd; border-radius:8px; cursor:pointer; }
+  .aimodels button.sel { border-color:#2563eb; background:#eff6ff; }
+  .aimodels img { width:100%; aspect-ratio:1; object-fit:contain; background:#fff; }
+  .aimodels span { color:#666; text-align:center; }
   .stage { position:relative; }
   #status { display:flex; align-items:center; gap:10px; font-size:17px; font-weight:600; min-height:26px; }
   .dot { width:12px; height:12px; border-radius:50%; background:#bbb; flex:none; }
@@ -563,7 +594,12 @@ PAGE = r"""<!doctype html>
       <h2>2. 그리는 방식</h2>
       <div class="items" id="items"></div>
       <div class="mode">
-        <label><input type="radio" name="mode" value="ai"> AI 선화 (AI가 사진을 선화로 다시 그리고 그대로 따라 그림, 약 20초·200원)</label>
+        <label><input type="radio" name="mode" value="ai"> AI 선화 (AI가 사진을 선화로 다시 그리고 그 선을 그대로 따라 그림)</label>
+        <div id="aimodels" class="aimodels">
+          <button data-m="klein"><img src="/ai_sample/klein.jpg" alt=""><b>FLUX.2 klein</b><span>약 15원 · 7초<br>배경을 남길 때가 있음</span></button>
+          <button data-m="nano2"><img src="/ai_sample/nano2.jpg" alt=""><b>Nano Banana 2</b><span>약 110원 · 13초</span></button>
+          <button data-m="pro"><img src="/ai_sample/pro.jpg" alt=""><b>Nano Banana Pro</b><span>약 200원 · 20초<br>가장 깔끔</span></button>
+        </div>
         <label><input type="radio" name="mode" value="auto" checked> 자동 (사진은 사진 그대로, 그림은 선으로)</label>
         <label><input type="radio" name="mode" value="photo"> 사진 그대로 (명암을 선 밀도로, 사진에 어울림)</label>
         <label><input type="radio" name="mode" value="photo_nobg"> 사진 그대로, 배경 빼고 (사람·물체만 크게)</label>
@@ -647,6 +683,12 @@ document.querySelectorAll('#styles button').forEach(b => b.onclick = () => {
 });
 document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
   if (S && S.selected !== null) post('/api/select', { index: S.selected, mode: r.value }).then(poll);
+  else post('/api/settings', { mode: r.value }).then(poll);
+});
+document.querySelectorAll('#aimodels button').forEach(b => b.onclick = () => {
+  const req = { mode: 'ai', ai_model: b.dataset.m };   // 모델을 누르면 AI 선화 방식으로 바꾸고 그 모델로 다시 그림
+  if (S && S.selected !== null) post('/api/select', { index: S.selected, ...req }).then(poll);
+  else post('/api/settings', req).then(poll);
 });
 $('start').onclick = () => post('/api/start').then(({ok, j}) => { if (!ok) $('msg').textContent = j.error; poll(); });
 ['pause','pause_stroke','resume','cancel'].forEach(a => $(a).onclick = () => post('/api/control', { action: a }).then(poll));
@@ -750,6 +792,7 @@ function render(s) {
   $('pick').classList.toggle('hide', !s.items.length);
   document.querySelector(`input[name=mode][value="${s.mode}"]`).checked = true;
   document.querySelectorAll('input[name=mode]').forEach(r => r.disabled = busy);
+  document.querySelectorAll('#aimodels button').forEach(b => { b.className = (s.mode === 'ai' && b.dataset.m === s.ai_model) ? 'sel' : ''; b.disabled = busy; });
   document.querySelectorAll('#styles button').forEach(b => { b.className = b.dataset.style === s.style ? 'sel' : ''; b.disabled = busy; });
   $('items').innerHTML = '';
   if (s.items.length > 1) s.items.forEach((it, i) => {

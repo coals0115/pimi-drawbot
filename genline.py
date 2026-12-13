@@ -2,7 +2,8 @@
 drawbot 이 캐릭터 그림처럼 선을 그대로 따라 그린다 (선화 모델 lineart.py 를 거치지 않는다).
 
 12-13 비교(사진 6장 × 모델 8개): Nano Banana Pro 가 원본에 가장 충실하고 배경을 지우고 선이 적었다(장당 $0.15, 약 20초).
-실패·시간 초과면 Nano Banana 2($0.08)로 넘어간다. 같은 사진은 out/ai_cache 에 저장해 다시 돈을 쓰지 않는다.
+화면에서 모델(klein·Nano Banana 2·Pro)을 고르고, 실패·시간 초과면 FALLBACK 모델로 넘어간다.
+같은 사진·모델은 out/ai_cache 에 저장해 다시 돈을 쓰지 않는다.
 
 키: 환경변수 FAL_KEY, 없으면 맥 키체인 항목 fal-api-key.
 """
@@ -19,7 +20,14 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, "out", "ai_cache")
-MODELS = ["fal-ai/nano-banana-pro/edit", "fal-ai/nano-banana-2/edit"]
+# 화면에서 고르는 모델. 값: (fal 엔드포인트, 화면 이름, 장당 가격, 예시 그림). 12-13 fal 가격표 기준
+MODELS = {
+    "klein": ("fal-ai/flux-2/klein/4b/edit", "FLUX.2 klein", "약 15원 · 7초 · 배경을 남길 때가 있음", "klein.jpg"),
+    "nano2": ("fal-ai/nano-banana-2/edit", "Nano Banana 2", "약 110원 · 13초", "nano2.jpg"),
+    "pro": ("fal-ai/nano-banana-pro/edit", "Nano Banana Pro", "약 200원 · 20초 · 가장 깔끔", "pro.jpg"),
+}
+DEFAULT = "pro"
+FALLBACK = {"pro": ["nano2"], "nano2": ["klein"], "klein": ["nano2"]}   # 실패하면 넘어갈 모델
 TIMEOUT = 90
 # 사람·안경 같은 대상 단어를 넣지 않는다: 넣으면 안경 없는 사진에도 안경을 그렸다(12-13)
 PROMPT = ("Redraw this image as a clean black-and-white line drawing, like a coloring book page. "
@@ -65,23 +73,25 @@ def _call(model, png, key):
     raise TimeoutError(f"{model} {TIMEOUT}초 초과")
 
 
-def generate(img, log=print):
-    """BGR 사진 → BGR 선화. 실패하면 예외"""
+def generate(img, model=DEFAULT, log=print):
+    """BGR 사진 → BGR 선화. model 은 MODELS 의 키. 실패하면 FALLBACK 모델로, 그래도 안 되면 예외"""
     key = _key()
     if not key:
         raise RuntimeError("fal 키가 없어요 (FAL_KEY 또는 키체인 fal-api-key)")
+    model = model if model in MODELS else DEFAULT
     ok, buf = cv2.imencode(".png", img)
     png = buf.tobytes()
     os.makedirs(CACHE, exist_ok=True)
-    cached = os.path.join(CACHE, hashlib.sha1(png).hexdigest()[:16] + ".png")
-    if os.path.exists(cached):
-        log("[genline] 같은 사진 → 저장해 둔 선화를 씀")
-        return cv2.imread(cached)
+    digest = hashlib.sha1(png).hexdigest()[:16]
     last = None
-    for m in MODELS:
+    for m in [model] + FALLBACK.get(model, []):
+        cached = os.path.join(CACHE, f"{digest}_{m}.png")
+        if os.path.exists(cached):
+            log(f"[genline] 같은 사진·모델({m}) → 저장해 둔 선화를 씀")
+            return cv2.imread(cached)
         t = time.time()
         try:
-            out = _call(m, png, key)
+            out = _call(MODELS[m][0], png, key)
             log(f"[genline] {m} {time.time() - t:.1f}초")
             with open(cached, "wb") as f:
                 f.write(out)
