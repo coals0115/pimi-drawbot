@@ -19,6 +19,8 @@ import socket
 import threading
 import time
 import traceback
+
+import numpy as np
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -43,6 +45,7 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
     "ai_model": "klein",   # AI 선화 모델 (genline.MODELS 키)
     "ai_entry": None,      # 지금 쓰는 AI 선화의 히스토리 항목 {digest, file}
     "source": None,        # 올린 원본 사진 주소 (화면의 「사진」 칸)
+    "layout": {"scale": 100, "sign": False, "sign_text": "Drawbot " + time.strftime("%Y-%m-%d")},   # 종이에 놓기
     "hist_ver": 0,         # 히스토리가 바뀌면 올라간다 (화면이 목록을 다시 받는다)
     "style": db.line_style(),   # 진한 선 긋는 방식 (fill / edge2 / edge / single)
     "colors": None,
@@ -191,6 +194,47 @@ def select(k, mode=None, style=None, ai_model=None, regen=False):
     return True
 
 
+def apply_layout(paths, gcode, info):
+    """종이에 놓기: 그림 크기(가운데 기준 %)와 아래 여백 오른쪽 서명. 기본값(100%, 서명 없음)이면 그대로"""
+    lay = S["layout"]
+    scale, sign = lay["scale"] / 100.0, lay["sign"] and lay["sign_text"].strip()
+    if scale == 1.0 and not sign:
+        return paths, gcode, info
+    cfg = db.CFG
+    pw, ph = cfg["paper"]["width"], cfg["paper"]["height"]
+    out = []
+    if paths:
+        pts = np.vstack(paths)
+        cx, cy = (pts[:, 0].min() + pts[:, 0].max()) / 2, (pts[:, 1].min() + pts[:, 1].max()) / 2
+        out = [np.column_stack([cx + (p[:, 0] - cx) * scale, cy + (p[:, 1] - cy) * scale]) for p in paths]
+    if sign:
+        out += db.text_paths(sign, height_mm=5.0, right_mm=pw - cfg["paper"]["margin"], base_mm=cfg["paper"]["margin"] * 0.45)
+    gcode = db.make_gcode(out, cfg)
+    info = {**info, "lines": len(out), "length_m": db.path_length(out) / 1000,
+            "seconds": db.estimate_seconds(gcode, cfg)}
+    return out, gcode, info
+
+
+def frame_check():
+    """펜을 든 채 그림 테두리를 한 바퀴 돌아 종이 안에 들어오는지 본다"""
+    g, paths = G["grbl"], work.get("paths_mm")
+    if not g or not paths:
+        return False
+    pts = np.vstack(paths)
+    x0, y0 = pts.min(0); x1, y1 = pts.max(0)
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    def run():
+        update(msg="종이 위치 확인: 펜을 든 채 그림 테두리를 한 바퀴 돌아요")
+        try:
+            for ln in machine.pen_up_lines(db.CFG) + ["G90"] + [f"G0 X{x:.1f} Y{y:.1f}" for x, y in corners] + ["G0 X0 Y0"]:
+                g.command(ln)
+            update(msg="테두리를 돌았어요. 종이 안에 들어왔으면 그리기 시작")
+        except Exception as e:
+            update(msg=f"위치 확인 실패: {e}")
+    threading.Thread(target=run, daemon=True).start()
+    return True
+
+
 def build_job(k):
     obj = work["items"][k]
     try:
@@ -225,6 +269,8 @@ def build_job(k):
             db.save_detections(work["img"], work["items"], os.path.join(OUT, "detected.png"))   # AI 그림을 보던 뒤라도 원본으로
             update(detected=f"/out/detected.png?v={time.time():.3f}")
             paths, gcode, info = db.build(work["img"], obj, mode)
+        paths, gcode, info = apply_layout(paths, gcode, info)        # 크기·서명
+        work["paths_mm"] = paths
         tag = obj["name"].replace(" ", "_")
         with open(os.path.join(OUT, f"{tag}.gcode"), "w") as f:
             f.write("\n".join(gcode) + "\n")
@@ -399,6 +445,8 @@ def control(action):
         elif action == "home":
             for ln in machine.pen_up_lines(db.CFG) + ["G90", "G0 X0 Y0"]:
                 g.command(ln)
+        elif action == "frame":                       # 종이 위치 확인: 펜 든 채 그림 테두리 한 바퀴
+            return frame_check()
         elif action == "unlock":
             if db.CFG["homing"]["enabled"]:           # 리밋 스위치가 있으면 잠금 풀기 = 원점 찾기 ($H)
                 if G.get("homing"):
@@ -555,7 +603,19 @@ class Handler(BaseHTTPRequestHandler):
                     S["mode"] = req["mode"]
                 if req.get("ai_model") in AI_MODELS:
                     S["ai_model"] = req["ai_model"]
+                lay = req.get("layout") or {}             # 종이에 놓기: 크기 %, 서명
+                relayout = False
+                if lay.get("scale") in (100, 80, 60):
+                    S["layout"]["scale"] = lay["scale"]; relayout = True
+                if "sign" in lay:
+                    S["layout"]["sign"] = bool(lay["sign"]); relayout = True
+                if isinstance(lay.get("sign_text"), str):
+                    S["layout"]["sign_text"] = lay["sign_text"][:40]; relayout = True
                 S["ver"] += 1
+                k = S["selected"]
+                again = relayout and k is not None and S["state"] in ("ready", "done", "cancelled")
+            if again:                                     # 이미 그림이 있으면 펜 길을 다시 만든다 (AI 는 다시 안 부름)
+                select(k)
             return self.send_json(200, {"ok": True})
         if path == "/api/select":
             try:

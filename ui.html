@@ -56,6 +56,17 @@
   .presets img { width:100%; aspect-ratio:1; object-fit:contain; display:block; border-radius:5px; background:#fafbfc; }
   .presets button:disabled { opacity:.45; cursor:default; }
   .presets-label { font-size:12px; color:var(--mute); margin-top:10px; }
+  .cam-btn { width:100%; margin-top:8px; display:flex; align-items:center; justify-content:center; gap:8px; padding:9px; border:1px solid var(--line); border-radius:var(--r); background:#fff; cursor:pointer; font-weight:600; }
+  .cam-btn:hover:not(:disabled) { border-color:var(--ink-2); }
+  .cam-btn:disabled { opacity:.45; cursor:default; }
+  .cam { margin-top:8px; }
+  .cam video { width:100%; aspect-ratio:4/3; object-fit:cover; background:var(--ink); border-radius:8px; transform:scaleX(-1); display:block; }
+  .cam-row { display:flex; gap:8px; margin-top:8px; } .cam-row .primary { flex:1; justify-content:center; }
+  .sign-row { display:flex; gap:7px; align-items:center; font-size:13.5px; margin-top:12px; cursor:pointer; }
+  .sign-row input { accent-color:var(--red); margin:0; }
+  .sign-text { width:100%; margin-top:6px; font:inherit; font-size:14px; padding:7px 9px; border:1px solid var(--line); border-radius:8px; color:var(--ink); }
+  .sign-text:focus { outline:none; border-color:var(--ink-2); }
+  .sign-text:disabled { color:var(--faint); background:#f6f7f8; }
 
   /* 2. 방식 */
   .mode-ai { display:flex; gap:10px; align-items:flex-start; padding:10px 12px; border:1.5px solid var(--line); border-radius:var(--r); cursor:pointer; }
@@ -178,6 +189,16 @@
         <svg class="i" viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
         <b>사진 파일 선택</b><span>또는 여기로 끌어다 놓기</span>
       </label>
+      <button class="cam-btn" id="cam_open">
+        <svg class="i" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4Z"/><circle cx="12" cy="13" r="3.5"/></svg>카메라로 바로 찍기</button>
+      <div class="cam hide" id="cam">
+        <video id="cam_v" playsinline muted></video>
+        <div class="cam-row">
+          <button class="btn primary" id="cam_snap"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor"/></svg>찍기</button>
+          <button class="btn" id="cam_close">닫기</button>
+        </div>
+        <p class="hint" id="cam_msg">얼굴이 화면 가운데에 오게 해 주세요. 찍으면 바로 AI 선화로 바뀌어요.</p>
+      </div>
       <div class="presets-label">예시 그림</div>
       <div class="presets" id="presets"></div>
     </section>
@@ -216,6 +237,15 @@
     </section>
 
     <section class="panel">
+      <div class="ph"><h2>3. 종이에 놓기</h2><small>A4</small></div>
+      <div class="sub-h" style="margin-top:0">그림 크기</div>
+      <div class="pills" id="scales"><button data-s="100">꽉 차게</button><button data-s="80">80%</button><button data-s="60">60%</button></div>
+      <label class="sign-row"><input type="checkbox" id="sign"> 아래 여백에 서명 쓰기</label>
+      <input class="sign-text" id="sign_text" maxlength="40" spellcheck="false" aria-label="서명 글씨">
+      <p class="hint">서명은 영문·숫자만 써져요. 마침표 대신 - 를 쓰세요.</p>
+    </section>
+
+    <section class="panel">
       <div class="ph"><h2>AI 선화 히스토리</h2><small id="hcount"></small></div>
       <div id="hcur"></div>
       <div class="hphotos" id="hphotos"></div>
@@ -229,6 +259,8 @@
     <div class="actions">
       <button class="btn primary" id="start" disabled>
         <svg class="i" viewBox="0 0 24 24"><path d="M7 4v16l13-8Z" fill="currentColor"/></svg><span id="start_t">그리기 시작</span></button>
+      <button class="btn" id="frame" disabled title="펜을 든 채 그림 테두리를 한 바퀴 돌아, 종이 안에 들어오는지 봅니다">
+        <svg class="i" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="3 3"/></svg>종이 위치 확인</button>
       <button class="btn" id="pause" disabled title="바로 멈춥니다 (펜이 종이 밖으로 나갈 때)">멈춤</button>
       <button class="btn" id="pause_stroke" disabled title="지금 그리는 선을 끝내고 펜을 든 채 멈춥니다">이 선 끝나고 멈춤</button>
       <button class="btn" id="resume" disabled>재개</button>
@@ -238,7 +270,7 @@
       <button class="btn" id="again">새 그림</button>
     </div>
     <div class="steps" id="steps">
-      <span><b>그리기 전에</b></span><span>① 12V 전원을 먼저 꽂기</span><span>② 펜을 종이 왼쪽 아래 모서리에 맞추기</span><span>③ 그리기 시작</span>
+      <span><b>그리기 전에</b></span><span>1) 12V 전원을 먼저 꽂기</span><span>2) 펜을 종이 왼쪽 아래 모서리에 맞추기</span><span>3) 종이 위치 확인</span><span>4) 그리기 시작</span>
     </div>
     <div class="items" id="items"></div>
 
@@ -311,6 +343,35 @@ document.querySelectorAll('#aimodels button').forEach(b => b.onclick = () => {
   if (S && S.selected !== null) post('/api/select', { index: S.selected, ...req }).then(poll);
   else post('/api/settings', req).then(poll);
 });
+// ---------- 카메라 (맥 카메라로 그 자리에서 찍어 올리기) ----------
+let camStream = null;
+async function camOpen() {
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 960, facingMode: 'user' }, audio: false });
+    $('cam_v').srcObject = camStream; await $('cam_v').play();
+    $('cam').classList.remove('hide'); $('cam_open').classList.add('hide');
+  } catch (e) { $('msg').textContent = '카메라를 열지 못했어요: ' + (e.message || e.name) + ' (브라우저의 카메라 권한을 확인해 주세요)'; }
+}
+function camClose() {
+  if (camStream) camStream.getTracks().forEach(t => t.stop());
+  camStream = null; $('cam').classList.add('hide'); $('cam_open').classList.remove('hide');
+}
+$('cam_open').onclick = camOpen;
+$('cam_close').onclick = camClose;
+$('cam_snap').onclick = () => {
+  const v = $('cam_v'), c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);                 // 미리보기는 거울처럼, 찍는 사진은 실제 방향 그대로
+  c.toBlob(b => { camClose(); upload(b); }, 'image/jpeg', 0.92);
+};
+
+// ---------- 종이에 놓기 ----------
+document.querySelectorAll('#scales button').forEach(b => b.onclick = () => post('/api/settings', { layout: { scale: +b.dataset.s } }).then(poll));
+$('sign').onchange = e => post('/api/settings', { layout: { sign: e.target.checked } }).then(poll);
+let signTimer = null;
+$('sign_text').oninput = e => { clearTimeout(signTimer); signTimer = setTimeout(() => post('/api/settings', { layout: { sign_text: e.target.value } }).then(poll), 600); };
+$('frame').onclick = () => post('/api/control', { action: 'frame' }).then(poll);
+
 $('start').onclick = () => post('/api/start').then(({ok, j}) => { if (!ok) $('msg').textContent = j.error; poll(); });
 ['pause','pause_stroke','resume','cancel'].forEach(a => $(a).onclick = () => post('/api/control', { action: a }).then(poll));
 document.querySelectorAll('#mctl [data-a]').forEach(b => b.onclick = () => post('/api/control', { action: b.dataset.a }).then(poll));
@@ -448,6 +509,13 @@ function render(s) {
   // 동작 버튼
   $('start').disabled = !(conn && ['ready','done','cancelled'].includes(st));
   $('start_t').textContent = ['done','cancelled'].includes(st) ? '다시 그리기' : '그리기 시작';
+  $('frame').disabled = !(conn && ['ready','done','cancelled'].includes(st) && s.paths);
+  $('cam_open').disabled = busy;
+  const lay = s.layout || { scale:100, sign:false, sign_text:'' };
+  document.querySelectorAll('#scales button').forEach(b => { b.className = +b.dataset.s === lay.scale ? 'sel' : ''; b.disabled = busy; });
+  $('sign').checked = lay.sign; $('sign').disabled = busy;
+  if (document.activeElement !== $('sign_text')) $('sign_text').value = lay.sign_text;
+  $('sign_text').disabled = busy || !lay.sign;
   $('pause').disabled = st !== 'drawing';
   $('pause_stroke').disabled = st !== 'drawing';
   $('resume').disabled = st !== 'paused';

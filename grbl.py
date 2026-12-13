@@ -13,6 +13,7 @@ GRBL v1.1 위키(Interface, Commands)를 따른다.
 포트 이름: COM3, /dev/cu.usbmodem…, 또는 가짜 GRBL 이면 socket://127.0.0.1:2323
 """
 import math
+import os
 import queue
 import re
 import threading
@@ -187,15 +188,36 @@ class Grbl:
         resets = self.resets
         with self.wlock:
             self.ser.write((line.strip() + "\n").encode())
-        start = time.time()
+        start = sent = time.time()
+        nudged, tries = False, 0
         while True:
             try:
                 r = self.acks.get(timeout=0.1)
+                if nudged:                          # 멈춤 확인($G)에 대한 답
+                    nudged = False
+                    if r == "ok":                   # 기계엔 남은 줄이 없었다 = 원래 줄은 실행됐고 ok 만 사라졌다
+                        self._stall_log(f"ok 사라짐 → 이어감: {line}")
+                        return r
+                    # 반쯤 받은 줄 뒤에 $G 가 붙어 오류로 통째로 버려졌다 → 원래 줄을 다시 보낸다
+                    self._stall_log(f"줄 일부 빠짐({r}) → 다시 보냄: {line}")
+                    with self.wlock:
+                        self.ser.write((line.strip() + "\n").encode())
+                    sent = time.time()
+                    continue
                 if r == "ok":
                     return r
                 raise GrblError(f"'{line}' → {r}{explain_error(r)}")
             except queue.Empty:
                 pass
+            # 멈춤 감지(그리기 중): 기계는 대기(Idle)인데 2초 넘게 답이 없다.
+            # 12-13 호환 보드(Generic CDC)에서 그리다 멈춘 일: USB 에서 바이트가 빠지면 기계는 줄 끝을 영영 기다린다.
+            # 「\n」만 보내면 반쯤 받은 줄이 엉뚱한 좌표로 실행될 수 있어서, 줄 중간에 붙으면 반드시 오류가 나는 $G 를 보낸다
+            if (strict and not nudged and time.time() - sent > 2.0 and self.status.get("state") == "Idle"
+                    and self.last_status > sent + 0.5 and tries < 5):
+                tries += 1
+                nudged = True
+                with self.wlock:
+                    self.ser.write(b"$G\n")
             if cancel is not None and cancel.is_set():
                 return None
             if strict and self.alarm:
@@ -208,6 +230,17 @@ class Grbl:
                 raise GrblError("GRBL 응답이 3초 넘게 없어요 (연결 끊김?)")
             if timeout and time.time() - start > timeout:
                 raise GrblError(f"'{line}' 응답 시간 초과")
+
+    def _stall_log(self, msg):
+        """멈춤에서 되살린 기록. 보드 문제인지 가르는 근거로 남긴다 (out/grbl_stall.log)"""
+        self.log(f"[grbl] 멈춤 감지: {msg}")
+        try:
+            d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "grbl_stall.log"), "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+        except Exception:
+            pass
 
     def command(self, line, timeout=10.0):
         """설정·조그 같은 짧은 명령"""

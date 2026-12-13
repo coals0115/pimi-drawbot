@@ -269,3 +269,46 @@ def test_reset_while_moving_raises_alarm(conn, fake, cfg):
         conn.command("G0 X0 Y0")
     conn.unlock()
     conn.command("G0 X0 Y0")
+
+
+def test_recovers_when_line_bytes_dropped(conn, fake, cfg):
+    """12-13 호환 보드에서 그리다 멈춤: 줄 끝(\\n)이 USB 에서 빠지면 기계는 줄 끝을 기다리고 ok 가 안 온다.
+    멈춤을 알아채 $G 를 보내면 반쯤 받은 줄은 오류로 버려지고, 원래 줄을 다시 보내 끝까지 그린다"""
+    lines = square(cfg)
+    target = next(i for i, ln in enumerate(lines) if ln.startswith("G1"))
+    real_write, dropped = conn.ser.write, []
+
+    def flaky(b):
+        if not dropped and b == (lines[target] + "\n").encode():
+            dropped.append(b)
+            return real_write(b[:-1])            # 줄 끝만 빠뜨림
+        return real_write(b)
+    conn.ser.write = flaky
+    job = grbl.Job(conn, lines, cfg).start()
+    assert job.wait(40) == "done"
+    assert dropped and len(fake.strokes) == 1
+    xs = [p[0] for p in fake.strokes[0]]
+    assert max(xs) == pytest.approx(60, abs=0.1)   # 버려진 줄도 다시 보내 모양이 그대로
+
+
+def test_recovers_when_ok_lost(conn, fake, cfg):
+    """기계는 실행했는데 ok 만 사라진 경우: $G 의 ok 를 받고 그대로 이어 간다"""
+    lines = square(cfg)
+    target = next(i for i, ln in enumerate(lines) if ln.startswith("G1"))
+    real_handle, state = conn._handle, {"sent": False, "eaten": False}
+    real_write = conn.ser.write
+
+    def watch_write(b):
+        if b == (lines[target] + "\n").encode():
+            state["sent"] = True
+        return real_write(b)
+
+    def lossy(line):
+        if state["sent"] and not state["eaten"] and line == "ok":
+            state["eaten"] = True                   # 그 줄의 ok 하나를 먹는다
+            return
+        real_handle(line)
+    conn.ser.write, conn._handle = watch_write, lossy
+    job = grbl.Job(conn, lines, cfg).start()
+    assert job.wait(40) == "done"
+    assert state["eaten"] and len(fake.strokes) == 1

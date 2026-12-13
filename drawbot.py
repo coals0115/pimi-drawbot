@@ -628,6 +628,31 @@ def solid_ink_paths(ink, cfg=None, max_levels=None, pen_mm=None):
     return paths
 
 
+def text_paths(text, height_mm=5.0, right_mm=195.0, base_mm=7.0):
+    """짧은 글씨(영문·숫자·기호) → 펜 한 줄 선(mm). 오른쪽 끝이 right_mm, 글자 아래선이 base_mm 에 오게.
+    OpenCV Hershey 글꼴(선으로 된 글꼴)을 크게 그려 가운데 한 줄을 따서 쓴다. 한글은 이 글꼴에 없어 빠진다"""
+    text = "".join(c for c in text if 32 <= ord(c) < 127)[:40]
+    if not text.strip():
+        return []
+    font, scale, th = cv2.FONT_HERSHEY_SIMPLEX, 4.0, 6
+    (w, h), base = cv2.getTextSize(text, font, scale, th)
+    img = np.zeros((h + base + 20, w + 20), np.uint8)
+    cv2.putText(img, text, (10, h + 10), font, scale, 255, th, cv2.LINE_AA)
+    raw = trace_lines(prune(thin((img > 127).astype(np.uint8) * 255), 2), min_px=3)
+    k = height_mm / h                                   # 대문자 높이 = height_mm
+    x_right = 10 + w
+    out = []
+    for p, closed in raw:
+        p = np.asarray(p, np.float64)
+        if closed:
+            p = np.vstack([p, p[:1]])
+        mm = np.empty_like(p)
+        mm[:, 0] = right_mm - (x_right - p[:, 0]) * k
+        mm[:, 1] = base_mm + (h + 10 - p[:, 1]) * k
+        out.append(mm)
+    return out
+
+
 def ai_line_paths(img, thr=170, cfg=None):
     """AI 가 다시 그린 선화(흰 바탕 검은 선) → 선 하나를 가운데 한 줄로. 원본 그대로 그리는 게 목적이라
     캐릭터 경로의 「옅은 색칠 빼기」「짧은 선 버리기」를 하지 않는다.
