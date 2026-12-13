@@ -97,15 +97,20 @@ def preset_file(rel):
 
 def preset_bytes(pid):
     """프리셋 그림 파일 바이트. 목록에 없는 id 면 None"""
-    for p in preset_list():
-        if p["id"] == pid:
-            with open(preset_file(p["file"]), "rb") as f:
-                return f.read()
-    return None
+    p = preset_get(pid)
+    if p is None:
+        return None
+    with open(preset_file(p["file"]), "rb") as f:
+        return f.read()
+
+
+def preset_get(pid):
+    return next((p for p in preset_list() if p["id"] == pid), None)
 
 
 # ---------------- 1. 사진 받기 + 대상 찾기 ----------------
-def handle_upload(data):
+def handle_upload(data, style=None):
+    """style: 프리셋에 정해 둔 선 굵기 버전 (시연 그림마다 맞는 버전이 다르다, 12-13)"""
     with lock:
         if S["state"] in BUSY:
             return 409, {"error": "지금 처리 중이에요. 끝나고 다시 올려 주세요."}
@@ -143,7 +148,7 @@ def handle_upload(data):
            items=[{"name": o["name"], "conf": round(o["conf"], 2), "kind": o.get("kind")} for o in items],
            detected=f"/out/detected.png?v={time.time():.0f}")
     if len(items) == 1:                       # 하나뿐이면 바로 미리보기까지
-        select(0, S["mode"])
+        select(0, S["mode"], style)
     return 200, {"ok": True}
 
 
@@ -592,7 +597,7 @@ class Handler(BaseHTTPRequestHandler):
             data = preset_bytes(str(req.get("id", "")))
             if data is None:
                 return self.send_json(404, {"error": "그런 프리셋이 없어요"})
-            code, obj = handle_upload(data)
+            code, obj = handle_upload(data, preset_get(str(req.get("id", ""))).get("style"))
             return self.send_json(code, obj)
         if path == "/api/history/use":            # 히스토리의 선화 하나를 다시 그릴 그림으로 (돈 안 씀)
             code, obj = use_history(str(req.get("digest", "")), str(req.get("file", "")))
