@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Drawbot</title>
+<style>
+  /* 제도용 잉크·종이: 밝은 강의실에서 여러 사람이 같이 보는 화면이라 밝은 바탕 + 진한 잉크. 빨강은 주요 동작과 펜 위치에만 */
+  :root {
+    --ground:#eceff2; --panel:#fff; --ink:#15181d; --ink-2:#2b3038; --mute:#5b626c; --faint:#6b727c;
+    --line:#d7dbe1; --line-2:#e6e9ed; --red:#d1261d; --red-2:#ae1d16; --red-tint:#fbeceb;
+    --ok:#1d7f48; --ok-tint:#e4f3ea; --warn:#a86a0b; --warn-tint:#fbf1df; --err:#b42318; --err-tint:#fde8e7;
+    --todo:#c9ced6; --r:10px;
+  }
+  * { box-sizing:border-box; }
+  html { -webkit-text-size-adjust:100%; }
+  body { margin:0; font:15px/1.45 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+         color:var(--ink); background:var(--ground); font-variant-numeric:tabular-nums; }
+  ::selection { background:var(--red); color:#fff; }
+  :focus-visible { outline:2px solid var(--red); outline-offset:2px; }
+  button { font:inherit; color:inherit; }
+  .hide { display:none !important; }
+  svg.i { width:18px; height:18px; flex:none; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+
+  /* ---------- 위 막대: 기계 상태가 늘 보인다 ---------- */
+  .top { background:var(--ink); color:#fff; display:flex; align-items:center; gap:18px; padding:10px 20px; position:sticky; top:0; z-index:5; }
+  .brand { display:flex; align-items:baseline; gap:10px; margin-right:auto; }
+  .brand b { font-size:19px; letter-spacing:-.01em; }
+  .brand span { color:#aab1bb; font-size:13px; }
+  .mstate { display:flex; align-items:center; gap:10px; font-size:13px; color:#c9cfd7; }
+  .chip { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:99px; font-size:13px; font-weight:600; }
+  .chip i { width:8px; height:8px; border-radius:50%; background:currentColor; }
+  .chip.on { background:#123d27; color:#7fe0a6; } .chip.off { background:#4a1c19; color:#ffb4ad; }
+  .chip.alarm { background:#4d3608; color:#ffd27a; }
+  .tbtn { display:inline-flex; align-items:center; gap:6px; background:transparent; color:#e8ebef; border:1px solid #3b414b; border-radius:8px; padding:6px 10px; font-size:13px; cursor:pointer; }
+  .tbtn:hover:not(:disabled) { background:#262b33; }
+  .tbtn:disabled { opacity:.4; cursor:default; }
+  .tbtn.attn { border-color:var(--red); background:var(--red); color:#fff; }
+
+  /* ---------- 몸통: 왼쪽 조작 열 + 오른쪽 변환 무대 ---------- */
+  main { display:grid; grid-template-columns:340px minmax(0,1fr); gap:18px; padding:18px 20px 28px; max-width:1480px; margin:0 auto; align-items:start; }
+  @media (max-width:980px) { main { grid-template-columns:1fr; } }
+  .col { display:flex; flex-direction:column; gap:14px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:14px; }
+  .ph { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin:0 0 10px; }
+  .ph h2 { font-size:15px; margin:0; letter-spacing:-.01em; }
+  .ph small { color:var(--mute); font-size:12px; }
+
+  /* 1. 사진 */
+  .drop { display:flex; flex-direction:column; align-items:center; gap:6px; border:1.5px dashed #b9bfc8; border-radius:var(--r); padding:18px 10px; text-align:center; cursor:pointer; color:var(--mute); transition:background .15s, border-color .15s; }
+  .drop:hover { border-color:var(--ink-2); }
+  .drop.over { border-color:var(--red); background:var(--red-tint); color:var(--red-2); }
+  .drop b { color:var(--ink); font-size:15px; }
+  .drop svg.i { width:26px; height:26px; color:var(--ink-2); }
+  .presets { display:grid; grid-template-columns:repeat(6,1fr); gap:6px; margin-top:10px; }
+  .presets button { border:1px solid var(--line); border-radius:8px; background:#fff; padding:3px; cursor:pointer; }
+  .presets button:hover:not(:disabled) { border-color:var(--ink-2); }
+  .presets img { width:100%; aspect-ratio:1; object-fit:contain; display:block; border-radius:5px; background:#fafbfc; }
+  .presets button:disabled { opacity:.45; cursor:default; }
+  .presets-label { font-size:12px; color:var(--mute); margin-top:10px; }
+
+  /* 2. 방식 */
+  .mode-ai { display:flex; gap:10px; align-items:flex-start; padding:10px 12px; border:1.5px solid var(--line); border-radius:var(--r); cursor:pointer; }
+  .mode-ai:has(input:checked) { border-color:var(--ink); }
+  .mode-ai input { margin:3px 0 0; accent-color:var(--red); }
+  .mode-ai b { font-size:15px; }
+  .mode-ai p { margin:2px 0 0; font-size:12.5px; color:var(--mute); }
+  .aibox { margin-top:10px; }
+  .aibox.off { opacity:.4; pointer-events:none; }
+  .seg { display:grid; grid-template-columns:1fr 1fr; border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }
+  .seg button { display:flex; gap:8px; align-items:center; padding:8px; background:#fff; border:0; cursor:pointer; text-align:left; }
+  .seg button + button { border-left:1px solid var(--line); }
+  .seg button.sel { background:var(--ink); color:#fff; }
+  .seg button.sel small { color:#c9cfd7; }
+  .seg img { width:40px; height:40px; object-fit:contain; background:#fff; border-radius:5px; flex:none; }
+  .seg span { font-size:13px; line-height:1.3; } .seg small { display:block; color:var(--mute); font-size:11.5px; }
+  .regen { width:100%; margin-top:8px; display:flex; align-items:center; justify-content:center; gap:8px; padding:9px; border:1px solid var(--line); border-radius:var(--r); background:#fff; cursor:pointer; font-weight:600; }
+  .regen:hover:not(:disabled) { border-color:var(--ink-2); }
+  .regen:disabled { opacity:.4; cursor:default; }
+  .regen small { color:var(--mute); font-weight:400; }
+  .hint { font-size:12px; color:var(--mute); margin:6px 0 0; }
+  details.adv { margin-top:12px; border-top:1px solid var(--line-2); padding-top:10px; }
+  details.adv summary { cursor:pointer; font-size:13px; color:var(--mute); list-style:none; display:flex; align-items:center; gap:6px; }
+  details.adv summary::-webkit-details-marker { display:none; }
+  details.adv summary svg { width:14px; height:14px; transition:transform .15s; }
+  details.adv[open] summary svg { transform:rotate(90deg); }
+  .radios { display:flex; flex-direction:column; gap:5px; margin:10px 0 0; font-size:13.5px; }
+  .radios label { display:flex; gap:7px; align-items:center; cursor:pointer; }
+  .radios input { accent-color:var(--red); margin:0; }
+  .sub-h { font-size:12px; color:var(--mute); margin:12px 0 6px; }
+  .pills { display:flex; flex-wrap:wrap; gap:6px; }
+  .pills button { border:1px solid var(--line); background:#fff; border-radius:99px; padding:5px 11px; font-size:12.5px; cursor:pointer; }
+  .pills button.sel { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .pills button:disabled { opacity:.45; cursor:default; }
+
+  /* 히스토리 */
+  .hgrid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+  .hcell { position:relative; border:1.5px solid var(--line); border-radius:8px; background:#fff; padding:0; cursor:pointer; overflow:hidden; text-align:left; }
+  .hcell:hover:not(:disabled) { border-color:var(--ink-2); }
+  .hcell.sel { border-color:var(--red); box-shadow:0 0 0 1px var(--red); }
+  .hcell img { width:100%; aspect-ratio:1; object-fit:contain; display:block; background:#fff; }
+  .hcell span { display:block; font-size:11px; line-height:1.3; padding:3px 6px 4px; color:var(--mute); border-top:1px solid var(--line-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .hcell span b { display:block; color:var(--ink); font-weight:600; overflow:hidden; text-overflow:ellipsis; }
+  #hcur { max-height:420px; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+  .hphotos { display:flex; flex-direction:column; gap:6px; margin-top:12px; }
+  .hphoto { display:flex; align-items:center; gap:10px; border:1px solid var(--line); border-radius:8px; background:#fff; padding:5px; cursor:pointer; text-align:left; }
+  .hphoto:hover { border-color:var(--ink-2); }
+  .hphoto.cur { border-color:var(--ink); }
+  .hphoto img { width:40px; height:40px; object-fit:cover; border-radius:5px; background:#f3f4f6; flex:none; }
+  .hphoto span { font-size:12.5px; line-height:1.3; } .hphoto small { display:block; color:var(--mute); font-size:11.5px; }
+  .empty { font-size:12.5px; color:var(--mute); padding:8px 0; }
+
+  /* ---------- 오른쪽 무대 ---------- */
+  .stage { padding:16px 18px 18px; }
+  .statusrow { display:flex; align-items:center; gap:10px; }
+  .dot { width:11px; height:11px; border-radius:50%; background:var(--todo); flex:none; }
+  .dot.busy { background:var(--warn); animation:pulse 1s ease-in-out infinite; } .dot.ok { background:var(--ok); } .dot.err { background:var(--err); } .dot.pause { background:var(--faint); }
+  @keyframes pulse { 50% { opacity:.35; } }
+  @media (prefers-reduced-motion:reduce) { .dot.busy { animation:none; } }
+  #msg { font-size:18px; font-weight:650; letter-spacing:-.01em; }
+  .bar { height:8px; background:var(--line-2); border-radius:4px; overflow:hidden; margin:12px 0 8px; }
+  .bar i { display:block; height:100%; width:0; background:var(--red); transition:width .3s ease-out; }
+  .nums { display:flex; gap:20px; flex-wrap:wrap; font-size:13.5px; color:var(--mute); min-height:22px; }
+  .nums b { color:var(--ink); font-size:16px; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; align-items:center; }
+  .btn { display:inline-flex; align-items:center; gap:7px; font-size:15px; padding:10px 16px; border-radius:var(--r); border:1px solid var(--line); background:#fff; cursor:pointer; text-decoration:none; color:var(--ink); }
+  .btn:hover:not(:disabled) { border-color:var(--ink-2); }
+  .btn:disabled { opacity:.4; cursor:default; }
+  .btn.primary { background:var(--red); border-color:var(--red); color:#fff; font-weight:700; padding:11px 22px; font-size:16px; }
+  .btn.primary:hover:not(:disabled) { background:var(--red-2); border-color:var(--red-2); }
+  .btn.danger { color:var(--err); border-color:#efc3bf; }
+  .actions .gap { flex:1; }
+  .steps { display:flex; gap:6px; flex-wrap:wrap; font-size:12.5px; color:var(--mute); margin-top:10px; }
+  .steps span { display:inline-flex; align-items:center; gap:5px; } .steps b { color:var(--ink-2); }
+
+  /* 변환 줄: 사진 → AI 선화 → 펜이 그릴 선. 화면의 주인공 */
+  .flow { display:grid; grid-template-columns:minmax(0,1fr) 28px minmax(0,1fr) 28px minmax(0,1.35fr); align-items:start; gap:6px; margin-top:18px; }
+  @media (max-width:1180px) { .flow { grid-template-columns:1fr 1fr; } .flow .arrow { display:none; } .flow .fpaper { grid-column:1/-1; } }
+  .fcol h3 { font-size:13px; margin:0 0 6px; display:flex; align-items:baseline; gap:6px; }
+  .fcol h3 small { color:var(--mute); font-weight:400; font-size:12px; }
+  .frame { background:#fff; border:1px solid var(--line); border-radius:8px; aspect-ratio:3/4; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+  .frame img { width:100%; height:100%; object-fit:contain; display:block; }
+  .frame .ph-empty { color:var(--faint); font-size:12.5px; padding:16px; text-align:center; }
+  .frame.loading { background:linear-gradient(100deg,#fff 30%,#f1f3f5 50%,#fff 70%); background-size:200% 100%; animation:shimmer 1.2s linear infinite; }
+  @keyframes shimmer { to { background-position:-200% 0; } }
+  @media (prefers-reduced-motion:reduce) { .frame.loading { animation:none; } }
+  .arrow { align-self:center; color:var(--faint); display:flex; justify-content:center; margin-top:20px; }
+  .arrow svg { width:24px; height:24px; }
+  .fpaper .paper { display:flex; justify-content:center; }
+  canvas { background:#fff; border:1px solid var(--line); border-radius:4px; box-shadow:0 1px 2px rgba(20,24,29,.06), 0 6px 18px rgba(20,24,29,.08); max-width:100%; display:block; }
+  .legend { display:flex; gap:14px; font-size:12px; color:var(--mute); margin-top:8px; justify-content:center; }
+  .legend i { display:inline-block; width:14px; height:3px; border-radius:2px; vertical-align:middle; margin-right:5px; }
+  .items { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .items button { border:1px solid var(--line); background:#fff; border-radius:8px; padding:6px 10px; font-size:13px; cursor:pointer; }
+  .items button.sel { background:var(--ink); color:#fff; border-color:var(--ink); }
+</style></head>
+<body>
+<header class="top">
+  <div class="brand"><b>Drawbot</b><span>사진을 AI가 선화로 그리고, 로봇이 펜으로 옮겨요</span></div>
+  <div class="mstate" id="hw"></div>
+  <div class="mstate" id="mctl">
+    <button class="tbtn" data-a="pen_up" title="펜 올리기">
+      <svg class="i" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg>펜 올리기</button>
+    <button class="tbtn" data-a="pen_down" title="펜 내리기">
+      <svg class="i" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m6 13 6 6 6-6"/></svg>펜 내리기</button>
+    <button class="tbtn" data-a="home" title="원점으로">
+      <svg class="i" viewBox="0 0 24 24"><path d="M4 20V4"/><path d="M4 20h16"/><circle cx="4" cy="20" r="2"/></svg>원점으로</button>
+    <button class="tbtn attn hide" id="unlock" data-a="unlock">경보 풀기</button>
+    <button class="tbtn attn hide" id="connect">
+      <svg class="i" viewBox="0 0 24 24"><path d="M9 7V3"/><path d="M15 7V3"/><path d="M6 7h12v5a6 6 0 0 1-12 0Z"/><path d="M12 18v3"/></svg>다시 연결</button>
+  </div>
+</header>
+
+<main>
+  <div class="col">
+    <section class="panel">
+      <div class="ph"><h2>1. 사진 올리기</h2><small>사람 사진은 AI 선화로</small></div>
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept="image/*,.svg" hidden>
+        <svg class="i" viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+        <b>사진 파일 선택</b><span>또는 여기로 끌어다 놓기</span>
+      </label>
+      <div class="presets-label">예시 그림</div>
+      <div class="presets" id="presets"></div>
+    </section>
+
+    <section class="panel" id="pick">
+      <div class="ph"><h2>2. 그리는 방식</h2></div>
+      <label class="mode-ai"><input type="radio" name="mode" value="ai">
+        <span><b>AI 선화</b><p>AI가 사진을 선화로 그리고, 그 선을 빠짐없이 따라 그려요. 얼굴이 있으면 머리·어깨만 크게. 캐릭터·선 그림은 AI 없이 그 선을 그대로 써요.</p></span>
+      </label>
+      <div class="aibox" id="aibox">
+        <div class="seg" id="aimodels" role="group" aria-label="AI 모델">
+          <button data-m="klein"><img src="/ai_sample/klein.jpg" alt=""><span>기본 · FLUX.2 klein<small>약 15원 · 7초</small></span></button>
+          <button data-m="pro"><img src="/ai_sample/pro.jpg" alt=""><span>더 닮게 · Nano Pro<small>약 210원 · 20초</small></span></button>
+        </div>
+        <button class="regen" id="regen" disabled>
+          <svg class="i" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg>
+          다시 뽑기 <small id="regen_cost">약 15원</small></button>
+        <p class="hint">같은 사진도 뽑을 때마다 달라요. 뽑은 그림은 모두 아래 히스토리에 남고, 같은 사진은 다시 올려도 돈이 나가지 않아요.</p>
+      </div>
+      <details class="adv" id="adv">
+        <summary><svg class="i" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>다른 방식 (AI 없이, 무료)</summary>
+        <div class="radios">
+          <label><input type="radio" name="mode" value="auto"> 자동 (사진은 사진 그대로, 그림은 선으로)</label>
+          <label><input type="radio" name="mode" value="photo"> 사진 그대로 (명암을 선 밀도로)</label>
+          <label><input type="radio" name="mode" value="photo_nobg"> 사진 그대로, 배경 빼고</label>
+          <label><input type="radio" name="mode" value="detail"> 안쪽 선까지 (선화 모델로 선 따기)</label>
+          <label><input type="radio" name="mode" value="outline"> 바깥 테두리만 (가장 빠름)</label>
+          <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
+        </div>
+        <div class="sub-h">선 굵기 (검은 테두리 캐릭터에만)</div>
+        <div class="pills" id="styles">
+          <button data-style="fine">v1 촘촘히</button><button data-style="fill">v2 꽉 채우기</button>
+          <button data-style="edge2">v3 두 겹</button><button data-style="edge">v4 한 겹</button><button data-style="single">v5 한 줄</button>
+        </div>
+      </details>
+    </section>
+
+    <section class="panel">
+      <div class="ph"><h2>AI 선화 히스토리</h2><small id="hcount"></small></div>
+      <div id="hcur"></div>
+      <div class="hphotos" id="hphotos"></div>
+    </section>
+  </div>
+
+  <section class="panel stage">
+    <div class="statusrow"><span class="dot" id="dot"></span><span id="msg">연결 중...</span></div>
+    <div class="bar"><i id="fill"></i></div>
+    <div class="nums" id="nums"></div>
+    <div class="actions">
+      <button class="btn primary" id="start" disabled>
+        <svg class="i" viewBox="0 0 24 24"><path d="M7 4v16l13-8Z" fill="currentColor"/></svg><span id="start_t">그리기 시작</span></button>
+      <button class="btn" id="pause" disabled title="바로 멈춥니다 (펜이 종이 밖으로 나갈 때)">멈춤</button>
+      <button class="btn" id="pause_stroke" disabled title="지금 그리는 선을 끝내고 펜을 든 채 멈춥니다">이 선 끝나고 멈춤</button>
+      <button class="btn" id="resume" disabled>재개</button>
+      <button class="btn danger" id="cancel" disabled>취소</button>
+      <span class="gap"></span>
+      <a class="btn hide" id="gdl" href="#">G-code 받기</a>
+      <button class="btn" id="again">새 그림</button>
+    </div>
+    <div class="steps" id="steps">
+      <span><b>그리기 전에</b></span><span>① 12V 전원을 먼저 꽂기</span><span>② 펜을 종이 왼쪽 아래 모서리에 맞추기</span><span>③ 그리기 시작</span>
+    </div>
+    <div class="items" id="items"></div>
+
+    <div class="flow">
+      <div class="fcol">
+        <h3>사진</h3>
+        <div class="frame" id="f_src"><div class="ph-empty">사진을 올리면 여기에</div><img id="srcimg" class="hide" alt="올린 사진"></div>
+      </div>
+      <div class="arrow"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h15"/><path d="m13 6 6 6-6 6"/></svg></div>
+      <div class="fcol">
+        <h3 id="detlabel">AI가 그린 선화 <small id="det_meta"></small></h3>
+        <div class="frame" id="f_det"><div class="ph-empty" id="det_empty">AI 선화가 여기에</div><img id="det" class="hide" alt="AI가 그린 선화"></div>
+      </div>
+      <div class="arrow"><svg class="i" viewBox="0 0 24 24"><path d="M4 12h15"/><path d="m13 6 6 6-6 6"/></svg></div>
+      <div class="fcol fpaper">
+        <h3>펜이 그릴 선 <small id="pen_meta">A4 · 실제 펜 굵기</small></h3>
+        <div class="paper"><canvas id="cv" width="420" height="594"></canvas></div>
+        <div class="legend"><span><i style="background:#15181d"></i>그린 선</span><span><i style="background:#c9ced6"></i>그릴 선</span><span><i style="background:#d1261d;width:8px;height:8px;border-radius:50%"></i>펜</span></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let ver = -1, S = null, paths = null, pathsUrl = null, paper = [210, 297], histVer = -1, hist = [], openPhoto = null;
+const MODEL_NAME = { klein:'klein', pro:'Nano Pro', nano2:'Nano 2', seedream4:'Seedream 4', 'seedream4.5':'Seedream 4.5', qwen:'Qwen', kontext:'Kontext', 'gpt-image-2':'GPT-Image-2' };
+
+async function post(url, body) {
+  const r = await fetch(url, { method:'POST', body: body instanceof Blob ? body : JSON.stringify(body || {}) });
+  let j = {}; try { j = await r.json(); } catch (e) {}
+  return { ok: r.ok, j };
+}
+async function upload(f) {
+  if (!f) return;
+  $('msg').textContent = '올리는 중...';
+  const { ok, j } = await post('/api/upload', f);
+  if (!ok) $('msg').textContent = j.error || '실패';
+  poll();
+}
+$('file').onchange = e => upload(e.target.files[0]);
+fetch('/api/presets').then(r => r.json()).then(list => list.forEach(p => {
+  const b = document.createElement('button');
+  b.title = p.name;
+  b.innerHTML = `<img src="${p.thumb}" alt="${p.name}">`;
+  b.onclick = async () => {
+    $('msg').textContent = `${p.name} 불러오는 중...`;
+    const r = await fetch('/api/preset', { method:'POST', body: JSON.stringify({ id: p.id }) });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); $('msg').textContent = j.error || '실패'; }
+    poll();
+  };
+  $('presets').appendChild(b);
+}));
+const drop = $('drop');
+['dragenter','dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => upload(e.dataTransfer.files[0]));
+document.querySelectorAll('#styles button').forEach(b => b.onclick = () => {
+  if (S && S.selected !== null) post('/api/select', { index: S.selected, style: b.dataset.style }).then(poll);
+});
+document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
+  if (S && S.selected !== null) post('/api/select', { index: S.selected, mode: r.value }).then(poll);
+  else post('/api/settings', { mode: r.value }).then(poll);
+});
+$('regen').onclick = () => {
+  if (S && S.selected !== null) post('/api/select', { index: S.selected, mode: 'ai', regen: true }).then(poll);
+};
+document.querySelectorAll('#aimodels button').forEach(b => b.onclick = () => {
+  const req = { mode: 'ai', ai_model: b.dataset.m };   // 모델을 누르면 AI 선화로 바꾸고 그 모델로 (전에 뽑았으면 히스토리에서)
+  if (S && S.selected !== null) post('/api/select', { index: S.selected, ...req }).then(poll);
+  else post('/api/settings', req).then(poll);
+});
+$('start').onclick = () => post('/api/start').then(({ok, j}) => { if (!ok) $('msg').textContent = j.error; poll(); });
+['pause','pause_stroke','resume','cancel'].forEach(a => $(a).onclick = () => post('/api/control', { action: a }).then(poll));
+document.querySelectorAll('#mctl [data-a]').forEach(b => b.onclick = () => post('/api/control', { action: b.dataset.a }).then(poll));
+$('connect').onclick = () => post('/api/connect').then(poll);
+$('again').onclick = async () => { await post('/api/reset'); $('file').value = ''; poll(); };
+
+function fmt(s) { s = Math.max(0, Math.round(s)); return s >= 60 ? `${Math.floor(s/60)}분 ${String(s%60).padStart(2,'0')}초` : `${s}초`; }
+function hm(t) { return t ? t.slice(5, 16).replace('-', '/') : ''; }
+const KIND = { ai:'AI 선화 그대로', vector:'SVG 그대로', character:'테두리 있는 캐릭터', lineart:'선 그림', illustration:'그림', photo:'실사 사진' };
+
+// ---------- 종이 그림 ----------
+const cv = $('cv'), ctx = cv.getContext('2d');
+function sizeCanvas() {
+  const box = cv.parentElement.clientWidth - 2;
+  const W = Math.max(200, Math.min(520, box)), H = W * paper[1] / paper[0];
+  const dpr = window.devicePixelRatio || 1;
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  cv.width = W * dpr; cv.height = H * dpr;
+  ctx.setTransform(dpr * W / paper[0], 0, 0, -dpr * H / paper[1], 0, dpr * H);   // mm 좌표, y 위로
+}
+function stroke(p, upto) {
+  ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]);
+  const n = upto === undefined ? p.length : upto;
+  for (let i = 1; i < n; i++) ctx.lineTo(p[i][0], p[i][1]);
+  ctx.stroke();
+}
+function nearestVertex(p, pos) {
+  let best = 0, bd = 1e9;
+  for (let i = 0; i < p.length; i++) { const d = (p[i][0]-pos[0])**2 + (p[i][1]-pos[1])**2; if (d < bd) { bd = d; best = i; } }
+  return best;
+}
+function drawPaper() {
+  sizeCanvas();
+  const k = paper[0] / cv.clientWidth;          // 화면 1px 의 mm
+  ctx.clearRect(0, 0, paper[0], paper[1]);
+  if (!paths) return;
+  ctx.lineJoin = ctx.lineCap = 'round';
+  const job = S && S.job, active = job && ['drawing','paused','cancelling','done','cancelled','error'].includes(S.state);
+  const cur = active ? (S.state === 'done' ? paths.length : job.path) : -1;
+  const pw = S.info && S.info.pen_mm ? Math.max(S.info.pen_mm, 0.5 * k) : 1.6 * k;   // 실제 펜 굵기대로
+  ctx.lineWidth = pw; ctx.strokeStyle = active ? '#c9ced6' : '#15181d';
+  paths.forEach((p, i) => { if (!active || i >= cur) stroke(p); });
+  if (active) {
+    ctx.strokeStyle = '#15181d'; ctx.lineWidth = pw * 1.1;
+    paths.forEach((p, i) => { if (i < cur) stroke(p); });
+    if (cur >= 0 && cur < paths.length && job.pos && S.machine.pen_down) stroke(paths[cur], nearestVertex(paths[cur], job.pos) + 1);
+  }
+  const pos = (S && S.machine && S.machine.pos) || null;
+  if (pos && S.machine.connected) {
+    ctx.beginPath(); ctx.arc(pos[0], pos[1], 6 * k, 0, 7);
+    if (S.machine.pen_down) { ctx.fillStyle = '#d1261d'; ctx.fill(); }
+    else { ctx.lineWidth = 2 * k; ctx.strokeStyle = '#d1261d'; ctx.stroke(); }
+  }
+}
+window.addEventListener('resize', drawPaper);
+async function loadPaths(url) {
+  if (url === pathsUrl) return;
+  pathsUrl = url; paths = null;
+  if (url) { const r = await fetch(url); if (r.ok) paths = await r.json(); }
+  drawPaper();
+}
+
+// ---------- 히스토리 ----------
+async function loadHistory() {
+  try { hist = await (await fetch('/api/history')).json(); } catch (e) { hist = []; }
+  renderHistory();
+}
+function cell(digest, e, sel) {
+  const b = document.createElement('button');
+  b.className = 'hcell' + (sel ? ' sel' : '');
+  b.title = `${MODEL_NAME[e.model] || e.model} · ${e.time}${e.note ? ' · ' + e.note : ''}`;
+  b.innerHTML = `<img loading="lazy" src="/ai_hist/${digest}/${e.file}" alt=""><span><b>${MODEL_NAME[e.model] || e.model}</b>${hm(e.time)}</span>`;
+  b.disabled = busyNow();
+  b.onclick = () => post('/api/history/use', { digest, file: e.file }).then(({ok, j}) => { if (!ok) $('msg').textContent = j.error; poll(); });
+  return b;
+}
+function busyNow() { return !!S && ['detecting','working','drawing','paused','cancelling'].includes(S.state); }
+function renderHistory() {
+  const cur = S && S.ai_entry, total = hist.reduce((n, p) => n + p.entries.length, 0);
+  $('hcount').textContent = total ? `사진 ${hist.length}장 · 선화 ${total}장` : '';
+  const show = openPhoto || (cur && cur.digest);
+  const p = hist.find(x => x.digest === show);
+  $('hcur').innerHTML = '';
+  if (p) {
+    const g = document.createElement('div'); g.className = 'hgrid';
+    p.entries.forEach(e => g.appendChild(cell(p.digest, e, cur && cur.digest === p.digest && cur.file === e.file)));
+    $('hcur').appendChild(g);
+  } else {
+    $('hcur').innerHTML = `<div class="empty">${total ? '아래 사진을 누르면 그 사진으로 뽑은 선화가 보여요. 선화를 누르면 돈 없이 바로 그릴 수 있어요.' : '아직 뽑은 선화가 없어요. 사진을 올리면 여기에 쌓여요.'}</div>`;
+  }
+  $('hphotos').innerHTML = '';
+  hist.forEach(ph => {
+    const b = document.createElement('button');
+    b.className = 'hphoto' + (ph.digest === show ? ' cur' : '');
+    const thumb = ph.has_src ? `/ai_hist/${ph.digest}/src.png` : `/ai_hist/${ph.digest}/${ph.entries[0].file}`;
+    const ms = [...new Set(ph.entries.map(e => MODEL_NAME[e.model] || e.model))];
+    const models = ms.slice(0, 3).join(', ') + (ms.length > 3 ? ` 외 ${ms.length - 3}` : '');
+    b.innerHTML = `<img loading="lazy" src="${thumb}" alt=""><span>선화 ${ph.entries.length}장 · ${hm(ph.last)}<small>${models}</small></span>`;
+    b.onclick = () => { openPhoto = ph.digest === openPhoto ? null : ph.digest; renderHistory(); };
+    $('hphotos').appendChild(b);
+  });
+}
+
+// ---------- 화면 갱신 ----------
+function setImg(img, frame, url, emptyEl) {
+  img.classList.toggle('hide', !url); if (emptyEl) emptyEl.classList.toggle('hide', !!url);
+  if (url && !img.src.endsWith(url)) img.src = url;
+}
+function render(s) {
+  const prevEntry = S && S.ai_entry && S.ai_entry.file;
+  S = s;
+  if (s.paper) paper = s.paper;
+  const st = s.state;
+  $('msg').textContent = s.msg;
+  $('dot').className = 'dot ' + ({detecting:'busy', working:'busy', drawing:'busy', cancelling:'busy', paused:'pause', error:'err', done:'ok', ready:'ok'}[st] || '');
+  const drawingish = ['drawing','paused','cancelling'].includes(st);
+  const busy = drawingish || ['detecting','working'].includes(st);
+  const job = s.job;
+  $('fill').style.width = (job ? job.progress : 0) + '%';
+  let nums = '';
+  if (s.info && !job) nums = `<span>예상 <b>${fmt(s.info.seconds)}</b></span><span>선 <b>${s.info.lines}</b>개</span><span>길이 <b>${s.info.length_m}</b> m</span>` + (s.info.kind ? `<span>${KIND[s.info.kind] || ''}</span>` : '');
+  if (job) nums = `<span>진행 <b>${Math.floor(job.progress)}%</b></span><span>지난 시간 <b>${fmt(job.elapsed)}</b></span>` + (st === 'done' ? '' : `<span>남은 시간 약 <b>${fmt(job.remaining)}</b></span>`);
+  $('nums').innerHTML = nums;
+
+  // 기계 (위 막대)
+  const m = s.machine, conn = m.connected, alarm = conn && (m.alarm || m.state === 'Alarm');
+  $('hw').innerHTML = `<span class="chip ${alarm ? 'alarm' : conn ? 'on' : 'off'}"><i></i>${alarm ? '경보' : conn ? '플로터 연결됨' : '플로터 연결 안 됨'}</span>`
+    + (conn ? `<span>${m.state} · 펜 ${m.pen_down ? '내림' : '올림'}</span>` : (m.error ? '<span>USB를 꽂고 다시 연결</span>' : ''))
+    + (conn && m.pos ? `<span>X ${m.pos[0]} · Y ${m.pos[1]}</span>` : '');
+  document.querySelectorAll('#mctl [data-a]').forEach(b => { if (b.id !== 'unlock') b.disabled = !conn || busy; });
+  $('unlock').classList.toggle('hide', !alarm);
+  $('unlock').textContent = m.homing ? '원점 찾기' : '경보 풀기';
+  $('connect').classList.toggle('hide', conn || !m.port && !m.error);
+
+  // 동작 버튼
+  $('start').disabled = !(conn && ['ready','done','cancelled'].includes(st));
+  $('start_t').textContent = ['done','cancelled'].includes(st) ? '다시 그리기' : '그리기 시작';
+  $('pause').disabled = st !== 'drawing';
+  $('pause_stroke').disabled = st !== 'drawing';
+  $('resume').disabled = st !== 'paused';
+  $('cancel').disabled = !['drawing','paused'].includes(st);
+  $('again').disabled = busy;
+  $('steps').classList.toggle('hide', drawingish || st === 'done');
+  drop.style.pointerEvents = busy ? 'none' : ''; drop.style.opacity = busy ? .5 : 1;
+  document.querySelectorAll('#presets button').forEach(b => b.disabled = busy);
+  $('gdl').classList.toggle('hide', !s.gcode); if (s.gcode) $('gdl').href = s.gcode;
+
+  // 변환 줄: 사진 → AI 선화 → 펜
+  const aiShown = (s.info && s.info.kind === 'ai') || (s.mode === 'ai' && !!s.ai_entry && !s.info);
+  const generating = st === 'working' && s.mode === 'ai' && /AI/.test(s.msg || '');
+  setImg($('srcimg'), $('f_src'), s.source, $('f_src').querySelector('.ph-empty'));
+  $('f_det').classList.toggle('loading', generating);
+  const detUrl = aiShown || (s.mode === 'ai' && s.detected && s.ai_entry) ? s.detected : (s.detected || null);
+  setImg($('det'), $('f_det'), generating ? null : detUrl, $('det_empty'));
+  $('det_empty').textContent = generating ? 'AI가 그리는 중...' : 'AI 선화가 여기에';
+  $('detlabel').firstChild.textContent = aiShown || generating ? 'AI가 그린 선화 ' : '찾은 대상 ';
+  $('det_meta').textContent = aiShown && s.ai_entry ? (MODEL_NAME[s.ai_model] || s.ai_model) : '';
+  $('pen_meta').textContent = s.info && s.info.pen_mm ? `A4 · 펜 ${s.info.pen_mm}mm 그대로` : 'A4 · 실제 펜 굵기';
+
+  // 방식
+  $('aibox').classList.toggle('off', s.mode !== 'ai');
+  $('regen').disabled = busy || s.mode !== 'ai' || s.selected === null || !aiShown;
+  $('regen_cost').textContent = s.ai_model === 'pro' ? '약 210원' : '약 15원';
+  if (s.mode !== 'ai') $('adv').open = true;
+  const r = document.querySelector(`input[name=mode][value="${s.mode}"]`); if (r) r.checked = true;
+  document.querySelectorAll('input[name=mode]').forEach(x => x.disabled = busy);
+  document.querySelectorAll('#aimodels button').forEach(b => { b.className = b.dataset.m === s.ai_model ? 'sel' : ''; b.disabled = busy; b.setAttribute('aria-pressed', b.dataset.m === s.ai_model); });
+  document.querySelectorAll('#styles button').forEach(b => { b.className = b.dataset.style === s.style ? 'sel' : ''; b.disabled = busy; });
+  $('items').innerHTML = '';
+  if (s.items.length > 1) s.items.forEach((it, i) => {
+    const b = document.createElement('button');
+    b.textContent = `${i + 1}. ${it.name}`;
+    if (s.selected === i) b.className = 'sel';
+    b.disabled = busy;
+    b.onclick = () => post('/api/select', { index: i, mode: document.querySelector('input[name=mode]:checked').value }).then(poll);
+    $('items').appendChild(b);
+  });
+
+  if (s.hist_ver !== histVer) { histVer = s.hist_ver; loadHistory(); }
+  else if ((s.ai_entry && s.ai_entry.file) !== prevEntry) { if (s.ai_entry) openPhoto = null; renderHistory(); }
+  else renderHistory();
+  loadPaths(s.paths).then(drawPaper);
+}
+
+async function poll() {
+  try {
+    const s = await (await fetch('/api/status')).json();
+    if (s.ver !== ver) { ver = s.ver; render(s); }
+  } catch (e) { $('msg').textContent = '서버 연결 끊김 (app.py 를 확인하세요)'; $('dot').className = 'dot err'; }
+}
+setInterval(poll, 300); poll();
+</script></body></html>

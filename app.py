@@ -41,6 +41,9 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
     "gcode": None,
     "mode": "ai",
     "ai_model": "klein",   # AI 선화 모델 (genline.MODELS 키)
+    "ai_entry": None,      # 지금 쓰는 AI 선화의 히스토리 항목 {digest, file}
+    "source": None,        # 올린 원본 사진 주소 (화면의 「사진」 칸)
+    "hist_ver": 0,         # 히스토리가 바뀌면 올라간다 (화면이 목록을 다시 받는다)
     "style": db.line_style(),   # 진한 선 긋는 방식 (fill / edge2 / edge / single)
     "colors": None,
     "info": None,          # 선 개수, 길이, 예상 시간
@@ -52,7 +55,9 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
 work = {"img": None, "items": [], "gcode": None, "path_of_line": None, "ai": {}}   # ai: 모델 → (선화 그림, 대상)
 MODES = ("ai", "auto", "photo", "photo_nobg", "outline", "detail", "color")
 AI_MODELS = ("klein", "pro", "nano2")          # genline.MODELS 키 (genline 은 AI 선화를 고를 때만 불러온다)
-AI_SAMPLE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets", "ai_samples")
+# AI 선화 전용 경로(drawbot.ai_line_paths)는 마스크 없이 그림의 선을 빠짐없이 그대로 따라간다. 이름이 파일 이름이 된다: 영문만
+AI_OBJ = {"name": "ai_lineart", "conf": 1.0, "kind": "ai", "mask": None}
+AI_SAMPLE_DIR =os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets", "ai_samples")
 G = {"grbl": None, "job": None, "port_arg": None, "fake_speed": 1.0}
 
 
@@ -110,7 +115,7 @@ def handle_upload(data):
             return 400, {"error": "SVG 안에 그릴 선이 없어요"}
         db.cv2.imwrite(os.path.join(OUT, "detected.png"), db.svg_preview(raw))
         work["img"], work["items"] = None, [{"name": "SVG", "conf": 1.0, "kind": "vector", "svg": data}]
-        update(state="detected", msg="SVG 의 선을 그대로 그려요", items=[{"name": "SVG", "conf": 1.0, "kind": "vector"}],
+        update(state="detected", msg="SVG 의 선을 그대로 그려요", source=None, ai_entry=None, items=[{"name": "SVG", "conf": 1.0, "kind": "vector"}],
                selected=None, detected=f"/out/detected.png?v={time.time():.0f}", paths=None, gcode=None, colors=None,
                info=None, job=None)
         select(0, S["mode"])
@@ -129,11 +134,39 @@ def handle_upload(data):
         return 500, {"error": str(e)}
     db.save_detections(img, items, os.path.join(OUT, "detected.png"))
     work["img"], work["items"], work["ai"] = img, items, {}
+    db.cv2.imwrite(os.path.join(OUT, "source.png"), img)
+    S["ai_entry"], S["source"] = None, f"/out/source.png?v={time.time():.3f}"
     update(state="detected", msg="그릴 대상과 방식을 고르세요",
            items=[{"name": o["name"], "conf": round(o["conf"], 2), "kind": o.get("kind")} for o in items],
            detected=f"/out/detected.png?v={time.time():.0f}")
     if len(items) == 1:                       # 하나뿐이면 바로 미리보기까지
         select(0, S["mode"])
+    return 200, {"ok": True}
+
+
+def use_history(digest, file):
+    """히스토리 항목 → 그 사진과 선화를 지금 그림으로 올리고 펜 길까지 만든다"""
+    import genline
+    with lock:
+        if S["state"] in BUSY:
+            return 409, {"error": "지금 처리 중이에요. 끝나고 다시 골라 주세요."}
+    meta = {e["file"]: e for p in genline.history() if p["digest"] == digest for e in p["entries"]}
+    if file not in meta:
+        return 404, {"error": "그런 히스토리 항목이 없어요"}
+    src, gen = genline.load(digest, file)
+    if gen is None:
+        return 404, {"error": "선화 파일을 못 읽었어요"}
+    entry = {**meta[file], "digest": digest, "cached": True}
+    m = entry["model"] if entry["model"] in AI_MODELS else "klein"
+    photo = src if src is not None else gen
+    db.cv2.imwrite(os.path.join(OUT, "detected.png"), photo)
+    db.cv2.imwrite(os.path.join(OUT, "source.png"), photo)
+    S["source"] = f"/out/source.png?v={time.time():.3f}" if src is not None else None
+    work["img"], work["items"] = photo, [{"name": "photo", "conf": 1.0, "kind": "photo", "mask": None}]
+    work["ai"] = {m: (db.fit_size(gen), AI_OBJ, entry)}
+    update(state="detected", items=[{"name": "photo", "conf": 1.0, "kind": "photo"}], selected=None,
+           paths=None, gcode=None, colors=None, info=None, job=None)
+    select(0, "ai", None, m)
     return 200, {"ok": True}
 
 
@@ -176,11 +209,12 @@ def build_job(k):
                 if box is not None:
                     x0, y0, x1, y1 = lineart.head_shoulders(src.shape, box, scale=2.8)
                     src = src[y0:y1, x0:x1]
-                gen = db.fit_size(genline.generate(src, m, fresh=fresh))
-                # AI 선화 전용 경로(drawbot.ai_line_paths)는 마스크 없이 그림의 선을 빠짐없이 그대로 따라간다
-                gobj = {"name": "ai_lineart", "conf": 1.0, "kind": "ai", "mask": None}   # 이름이 파일 이름이 된다: 영문만
-                work["ai"][m] = (gen, gobj)
-            gen, obj = work["ai"][m]
+                gen, entry = genline.generate(src, m, fresh=fresh)
+                work["ai"][m] = (db.fit_size(gen), AI_OBJ, entry)
+                if not entry["cached"]:
+                    S["hist_ver"] += 1
+            gen, obj, entry = work["ai"][m]
+            S["ai_entry"] = {"digest": entry["digest"], "file": entry["file"]}
             db.cv2.imwrite(os.path.join(OUT, "detected.png"), gen)     # 왼쪽엔 AI가 그린 그림을 표시 없이
             update(detected=f"/out/detected.png?v={time.time():.3f}")
             mode = "detail"
@@ -442,6 +476,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+        elif path == "/api/history":
+            import genline
+            self.send_json(200, genline.history())
+        elif path.startswith("/ai_hist/"):                  # /ai_hist/<사진 지문>/<파일>
+            import genline
+            parts = path.split("/")
+            fp = os.path.join(genline.HIST, os.path.basename(parts[-2]), os.path.basename(parts[-1])) if len(parts) >= 4 else ""
+            if not os.path.isfile(fp):
+                return self.send_error(404)
+            with open(fp, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Cache-Control", "max-age=86400")   # 히스토리 파일은 바뀌지 않는다
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
         elif path.startswith("/ai_sample/"):
             name = os.path.basename(path)
             fp = os.path.join(AI_SAMPLE_DIR, name)
@@ -495,6 +546,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(404, {"error": "그런 프리셋이 없어요"})
             code, obj = handle_upload(data)
             return self.send_json(code, obj)
+        if path == "/api/history/use":            # 히스토리의 선화 하나를 다시 그릴 그림으로 (돈 안 씀)
+            code, obj = use_history(str(req.get("digest", "")), str(req.get("file", "")))
+            return self.send_json(code, obj)
         if path == "/api/settings":               # 사진을 올리기 전에 방식·AI 모델만 바꿔 둔다
             with lock:
                 if req.get("mode") in MODES:
@@ -536,330 +590,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
 
-PAGE = r"""<!doctype html>
-<html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Drawbot</title>
-<style>
-  :root { --ink:#1d1d1f; --mute:#6e6e73; --line:#e2e2e6; --accent:#2f6fde; --bg:#f4f4f6; --done:#111; --todo:#cfd3da; --pen:#e5484d; }
-  * { box-sizing:border-box; }
-  body { margin:0; font-family:system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif; color:var(--ink); background:var(--bg); }
-  main { max-width:1200px; margin:0 auto; padding:20px 16px 40px; display:grid; grid-template-columns:minmax(300px,380px) 1fr; gap:16px; align-items:start; }
-  @media (max-width:860px) { main { grid-template-columns:1fr; } }
-  header { grid-column:1/-1; display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; }
-  h1 { font-size:24px; margin:0; }
-  .sub { color:var(--mute); font-size:14px; margin:0; }
-  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
-  h2 { font-size:14px; margin:0 0 10px; color:var(--mute); font-weight:600; }
-  .drop { display:block; border:2px dashed #c7c7cf; border-radius:10px; padding:22px 12px; text-align:center; cursor:pointer; color:var(--mute); }
-  .presets { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-bottom:12px; }
-  .presets button { border:1px solid var(--line); border-radius:10px; background:#fff; padding:6px; cursor:pointer; font:inherit; font-size:13px; color:inherit; }
-  .presets img { width:100%; aspect-ratio:1; object-fit:contain; background:#fafafa; border-radius:6px; display:block; margin-bottom:4px; }
-  .presets button:disabled { opacity:.5; cursor:default; }
-  .drop.over { border-color:var(--accent); background:#eef3fd; color:var(--accent); }
-  .drop b { color:var(--ink); }
-  #det { width:100%; border-radius:8px; border:1px solid var(--line); margin-top:12px; background:#fafafa; }
-  .items { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
-  .items button { border:1px solid var(--line); background:#fff; border-radius:8px; padding:8px 12px; font-size:14px; cursor:pointer; }
-  .items button.sel { background:var(--accent); color:#fff; border-color:var(--accent); }
-  .mode { display:flex; flex-direction:column; gap:6px; font-size:14px; }
-  .mode label { cursor:pointer; } .mode input { margin-right:6px; }
-  .main-mode { display:flex; gap:8px; align-items:flex-start; padding:10px; border:2px solid var(--line); border-radius:10px; }
-  .main-mode:has(input:checked) { border-color:var(--accent); background:#f3f7fe; }
-  .main-mode em { font-style:normal; font-size:11px; background:var(--accent); color:#fff; padding:1px 6px; border-radius:99px; }
-  .main-mode small { color:var(--mute); line-height:1.4; }
-  .aibox { margin:2px 0 4px; }
-  .aibox.off { opacity:.45; pointer-events:none; }
-  .aimodels { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-  .aimodels button { display:flex; align-items:center; gap:8px; padding:6px; font-size:12px; line-height:1.35; text-align:left; background:#fff; border:2px solid var(--line); border-radius:10px; cursor:pointer; color:var(--ink); }
-  .aimodels button.sel { border-color:var(--accent); background:#f3f7fe; }
-  .aimodels img { width:52px; height:52px; object-fit:contain; background:#fff; border-radius:6px; flex:none; }
-  .aimodels span { color:var(--mute); } .aimodels b { color:var(--ink); }
-  .regen { width:100%; margin-top:8px; font-size:14px; padding:9px; }
-  .regen small { color:var(--mute); font-weight:400; }
-  .hint { font-size:12px; color:var(--mute); margin-top:6px; }
-  details#adv { margin-top:6px; border-top:1px solid var(--line); padding-top:8px; }
-  details#adv summary { cursor:pointer; font-size:13px; color:var(--mute); margin-bottom:6px; }
-  details#adv label { display:block; margin:4px 0; }
-  .viewlabel { font-size:12px; color:var(--mute); margin:12px 0 4px; }
-  .stage { position:relative; }
-  #status { display:flex; align-items:center; gap:10px; font-size:17px; font-weight:600; min-height:26px; }
-  .dot { width:12px; height:12px; border-radius:50%; background:#bbb; flex:none; }
-  .dot.busy { background:#f0a020; animation:p 1s infinite; } .dot.ok { background:#2aa44f; } .dot.err { background:#d33; } .dot.pause { background:#8a8f98; }
-  @keyframes p { 50% { opacity:.35 } }
-  .bar { height:10px; background:#eceef2; border-radius:5px; overflow:hidden; margin:12px 0 6px; }
-  .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width .3s; }
-  .nums { display:flex; gap:18px; flex-wrap:wrap; font-size:14px; color:var(--mute); font-variant-numeric:tabular-nums; }
-  .nums b { color:var(--ink); font-size:16px; }
-  .controls { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
-  .btn { font-size:16px; padding:11px 18px; border-radius:10px; border:1px solid var(--line); background:#fff; color:var(--ink); cursor:pointer; text-decoration:none; }
-  .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
-  .btn.danger { color:#c62828; border-color:#f1c4c4; }
-  .btn:disabled { opacity:.4; cursor:default; }
-  .small .btn { font-size:13px; padding:7px 10px; }
-  .paper-wrap { display:flex; justify-content:center; margin-top:14px; }
-  canvas { background:#fff; border:1px solid var(--line); border-radius:6px; box-shadow:0 2px 10px rgba(0,0,0,.06); max-width:100%; }
-  .hw { font-size:13px; color:var(--mute); display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
-  .hw .pill { padding:2px 8px; border-radius:99px; background:#eceef2; }
-  .hw .pill.on { background:#e3f4e8; color:#1d7a3a; } .hw .pill.off { background:#fde8e8; color:#b42318; }
-  .hide { display:none !important; }
-</style></head>
-<body><main>
-  <header><h1>Drawbot</h1><p class="sub">사진이나 캐릭터 그림을 올리면 로봇이 펜으로 그려요</p></header>
-
-  <section>
-    <div class="card">
-      <h2>1. 그림 올리기</h2>
-      <div class="presets" id="presets"></div>
-      <label class="drop" id="drop">
-        <input type="file" id="file" accept="image/*,.svg" hidden>
-        <b>파일 선택</b> 또는 여기로 끌어다 놓기
-      </label>
-      <div class="viewlabel hide" id="detlabel"></div>
-      <img id="det" class="hide" alt="찾은 대상">
-    </div>
-    <div class="card" id="pick">
-      <h2>2. 그리는 방식</h2>
-      <div class="items" id="items"></div>
-      <div class="mode">
-        <label class="main-mode"><input type="radio" name="mode" value="ai">
-          <span><b>AI 선화</b> <em>추천</em><br><small>AI가 사진을 선화로 그리고, 그 선을 그대로 따라 그려요. 얼굴이 있으면 머리·어깨만 크게.
-          캐릭터·선 그림은 AI 없이 선을 그대로 써요.</small></span></label>
-        <div id="aibox" class="aibox">
-          <div id="aimodels" class="aimodels">
-            <button data-m="klein"><img src="/ai_sample/klein.jpg" alt=""><span><b>기본</b> FLUX.2 klein<br>약 15원 · 7초</span></button>
-            <button data-m="pro"><img src="/ai_sample/pro.jpg" alt=""><span><b>더 닮게</b> Nano Banana Pro<br>약 210원 · 20초</span></button>
-          </div>
-          <button class="btn regen" id="regen" disabled>↻ 다시 뽑기 <small id="regen_cost">약 15원</small></button>
-          <div class="hint">같은 사진도 뽑을 때마다 조금씩 달라요. 마음에 안 들면 다시 뽑기.</div>
-        </div>
-        <details id="adv">
-          <summary>다른 방식 (AI 없이, 무료)</summary>
-          <label><input type="radio" name="mode" value="auto"> 자동 (사진은 사진 그대로, 그림은 선으로)</label>
-          <label><input type="radio" name="mode" value="photo"> 사진 그대로 (명암을 선 밀도로)</label>
-          <label><input type="radio" name="mode" value="photo_nobg"> 사진 그대로, 배경 빼고</label>
-          <label><input type="radio" name="mode" value="detail"> 안쪽 선까지 (선화 모델로 선 따기)</label>
-          <label><input type="radio" name="mode" value="outline"> 바깥 테두리만 (가장 빠름)</label>
-          <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
-          <h2 style="margin-top:12px">선 굵기 (검은 테두리 캐릭터에만)</h2>
-          <div class="items" id="styles">
-            <button data-style="fine">v1 촘촘히</button>
-            <button data-style="fill">v2 꽉 채우기</button>
-            <button data-style="edge2">v3 두 겹</button>
-            <button data-style="edge">v4 한 겹</button>
-            <button data-style="single">v5 한 줄</button>
-          </div>
-        </details>
-      </div>
-    </div>
-    <div class="card small">
-      <h2>기계</h2>
-      <div class="hw" id="hw"></div>
-      <div class="controls" id="mctl">
-        <button class="btn" data-a="pen_up">펜 올리기</button>
-        <button class="btn" data-a="pen_down">펜 내리기</button>
-        <button class="btn" data-a="home">원점으로</button>
-        <button class="btn hide" id="unlock" data-a="unlock">경보 풀기</button>
-        <button class="btn hide" id="connect">다시 연결</button>
-      </div>
-    </div>
-  </section>
-
-  <section class="card stage">
-    <div id="status"><span class="dot" id="dot"></span><span id="msg">연결 중...</span></div>
-    <div class="bar" id="bar"><i id="fill"></i></div>
-    <div class="nums" id="nums"></div>
-    <div class="controls">
-      <button class="btn primary" id="start" disabled>그리기 시작</button>
-      <button class="btn" id="pause" disabled title="바로 멈춥니다 (펜이 종이 밖으로 나갈 때)">멈춤</button>
-      <button class="btn" id="pause_stroke" disabled title="지금 그리는 선을 끝내고 펜을 든 채 멈춥니다">이 선 끝나고 멈춤</button>
-      <button class="btn" id="resume" disabled>재개</button>
-      <button class="btn danger" id="cancel" disabled>취소</button>
-      <a class="btn hide" id="gdl" href="#">G-code 받기</a>
-      <button class="btn" id="again">새 그림</button>
-    </div>
-    <div class="viewlabel" style="text-align:center">펜으로 그려질 모습 (실제 펜 굵기)</div>
-    <div class="paper-wrap" style="margin-top:4px"><canvas id="cv" width="420" height="594"></canvas></div>
-  </section>
-</main>
-<script>
-const $ = id => document.getElementById(id);
-let ver = -1, S = null, paths = null, pathsUrl = null, paper = [210, 297], lens = null;
-
-async function post(url, body) {
-  const r = await fetch(url, { method:'POST', body: body instanceof Blob ? body : JSON.stringify(body || {}) });
-  let j = {}; try { j = await r.json(); } catch (e) {}
-  return { ok: r.ok, j };
-}
-async function upload(f) {
-  if (!f) return;
-  $('msg').textContent = '올리는 중...';
-  const { ok, j } = await post('/api/upload', f);
-  if (!ok) $('msg').textContent = j.error || '실패';
-  poll();
-}
-$('file').onchange = e => upload(e.target.files[0]);
-fetch('/api/presets').then(r => r.json()).then(list => list.forEach(p => {
-  const b = document.createElement('button');
-  b.innerHTML = `<img src="${p.thumb}" alt="">${p.name}`;
-  b.onclick = async () => {
-    $('msg').textContent = `${p.name} 불러오는 중...`;
-    const r = await fetch('/api/preset', { method:'POST', body: JSON.stringify({ id: p.id }) });
-    if (!r.ok) { const j = await r.json().catch(() => ({})); $('msg').textContent = j.error || '실패'; }
-    poll();
-  };
-  $('presets').appendChild(b);
-}));
-const drop = $('drop');
-['dragenter','dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
-['dragleave','drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
-drop.addEventListener('drop', e => upload(e.dataTransfer.files[0]));
-document.querySelectorAll('#styles button').forEach(b => b.onclick = () => {
-  if (S && S.selected !== null) post('/api/select', { index: S.selected, style: b.dataset.style }).then(poll);
-});
-document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
-  if (S && S.selected !== null) post('/api/select', { index: S.selected, mode: r.value }).then(poll);
-  else post('/api/settings', { mode: r.value }).then(poll);
-});
-$('regen').onclick = () => {
-  if (S && S.selected !== null) post('/api/select', { index: S.selected, mode: 'ai', regen: true }).then(poll);
-};
-document.querySelectorAll('#aimodels button').forEach(b => b.onclick = () => {
-  const req = { mode: 'ai', ai_model: b.dataset.m };   // 모델을 누르면 AI 선화 방식으로 바꾸고 그 모델로 다시 그림
-  if (S && S.selected !== null) post('/api/select', { index: S.selected, ...req }).then(poll);
-  else post('/api/settings', req).then(poll);
-});
-$('start').onclick = () => post('/api/start').then(({ok, j}) => { if (!ok) $('msg').textContent = j.error; poll(); });
-['pause','pause_stroke','resume','cancel'].forEach(a => $(a).onclick = () => post('/api/control', { action: a }).then(poll));
-document.querySelectorAll('#mctl [data-a]').forEach(b => b.onclick = () => post('/api/control', { action: b.dataset.a }).then(poll));
-$('connect').onclick = () => post('/api/connect').then(poll);
-$('again').onclick = async () => { await post('/api/reset'); $('file').value = ''; poll(); };
-
-function fmt(s) { s = Math.max(0, Math.round(s)); return s >= 60 ? `${Math.floor(s/60)}분 ${String(s%60).padStart(2,'0')}초` : `${s}초`; }
-const KIND = { ai:'AI 선화 그대로', vector:"SVG 그대로", character:"테두리 있는 캐릭터", lineart:'선 그림', illustration:'그림', photo:'실사 사진' };
-
-// ---------- 종이 그림 ----------
-const cv = $('cv'), ctx = cv.getContext('2d');
-function sizeCanvas() {
-  const W = Math.min(560, cv.parentElement.clientWidth - 4), H = W * paper[1] / paper[0];
-  const dpr = window.devicePixelRatio || 1;
-  cv.style.width = W + 'px'; cv.style.height = H + 'px';
-  cv.width = W * dpr; cv.height = H * dpr;
-  ctx.setTransform(dpr * W / paper[0], 0, 0, -dpr * H / paper[1], 0, dpr * H);   // mm 좌표, y 위로
-}
-function stroke(p, upto) {
-  ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]);
-  const n = upto === undefined ? p.length : upto;
-  for (let i = 1; i < n; i++) ctx.lineTo(p[i][0], p[i][1]);
-  ctx.stroke();
-}
-function nearestVertex(p, pos) {
-  let best = 0, bd = 1e9;
-  for (let i = 0; i < p.length; i++) { const d = (p[i][0]-pos[0])**2 + (p[i][1]-pos[1])**2; if (d < bd) { bd = d; best = i; } }
-  return best;
-}
-function drawPaper() {
-  sizeCanvas();
-  const k = paper[0] / cv.clientWidth;          // 화면 1px 의 mm
-  ctx.clearRect(0, 0, paper[0], paper[1]);
-  if (!paths) return;
-  ctx.lineJoin = ctx.lineCap = 'round';
-  const job = S && S.job, active = job && ['drawing','paused','cancelling','done','cancelled','error'].includes(S.state);
-  const cur = active ? (S.state === 'done' ? paths.length : job.path) : -1;
-  const pw = S.info && S.info.pen_mm ? Math.max(S.info.pen_mm, 0.5 * k) : 1.6 * k;   // 사진 그대로: 펜 굵기대로
-  ctx.lineWidth = pw; ctx.strokeStyle = active ? '#cfd3da' : '#222';
-  paths.forEach((p, i) => { if (!active || i >= cur) stroke(p); });
-  if (active) {
-    ctx.strokeStyle = '#111'; ctx.lineWidth = pw * 1.1;
-    paths.forEach((p, i) => { if (i < cur) stroke(p); });
-    if (cur >= 0 && cur < paths.length && job.pos && S.machine.pen_down) stroke(paths[cur], nearestVertex(paths[cur], job.pos) + 1);
-  }
-  const pos = (S && S.machine && S.machine.pos) || null;
-  if (pos && S.machine.connected) {
-    ctx.beginPath(); ctx.arc(pos[0], pos[1], 6 * k, 0, 7);
-    if (S.machine.pen_down) { ctx.fillStyle = '#e5484d'; ctx.fill(); }
-    else { ctx.lineWidth = 2 * k; ctx.strokeStyle = '#e5484d'; ctx.stroke(); }
-  }
-}
-window.addEventListener('resize', drawPaper);
-
-async function loadPaths(url) {
-  if (url === pathsUrl) return;
-  pathsUrl = url; paths = null;
-  if (url) paths = await (await fetch(url)).json();
-  drawPaper();
-}
-
-function render(s) {
-  S = s;
-  if (s.paper) paper = s.paper;
-  const st = s.state;
-  $('msg').textContent = s.msg;
-  $('dot').className = 'dot ' + ({detecting:'busy', working:'busy', drawing:'busy', cancelling:'busy', paused:'pause', error:'err', done:'ok', ready:'ok'}[st] || '');
-  const drawingish = ['drawing','paused','cancelling'].includes(st);
-  const busy = drawingish || ['detecting','working'].includes(st);
-  const job = s.job;
-  $('fill').style.width = (job ? job.progress : 0) + '%';
-  let nums = '';
-  if (s.info && !job) nums = `<span>예상 <b>${fmt(s.info.seconds)}</b></span><span>선 <b>${s.info.lines}</b>개</span><span>길이 <b>${s.info.length_m}</b> m</span>` + (s.info.kind ? `<span>${KIND[s.info.kind] || ''}</span>` : '');
-  if (job) nums = `<span>진행 <b>${Math.floor(job.progress)}%</b></span><span>지난 시간 <b>${fmt(job.elapsed)}</b></span>` + (st === 'done' ? '' : `<span>남은 시간 약 <b>${fmt(job.remaining)}</b></span>`);
-  $('nums').innerHTML = nums;
-
-  const m = s.machine, conn = m.connected;
-  $('hw').innerHTML = `<span class="pill ${conn ? 'on' : 'off'}">${conn ? '플로터 연결됨' : '플로터 없음'}</span>`
-    + (m.port ? `<span>${m.fake ? '가짜 GRBL' : m.port}</span>` : '')
-    + (conn ? `<span>상태 ${m.state}</span><span>펜 ${m.pen_down ? '내림' : '올림'}</span>` : '')
-    + (m.pos ? `<span>X ${m.pos[0]} · Y ${m.pos[1]}</span>` : '');
-  document.querySelectorAll('#mctl [data-a]').forEach(b => b.disabled = !conn || busy);
-  $('unlock').classList.toggle('hide', !(conn && (m.alarm || m.state === 'Alarm')));
-  $('unlock').textContent = m.homing ? '원점 찾기' : '경보 풀기';
-  $('connect').classList.toggle('hide', conn || !m.port && !m.error);
-
-  $('start').disabled = !(conn && ['ready','done','cancelled'].includes(st));
-  $('start').textContent = ['done','cancelled'].includes(st) ? '다시 그리기' : '그리기 시작';
-  $('pause').disabled = st !== 'drawing';
-  $('pause_stroke').disabled = st !== 'drawing';
-  $('resume').disabled = st !== 'paused';
-  $('cancel').disabled = !['drawing','paused'].includes(st);
-  $('again').disabled = busy;
-  drop.style.pointerEvents = busy ? 'none' : ''; drop.style.opacity = busy ? .5 : 1;
-  document.querySelectorAll('#presets button').forEach(b => b.disabled = busy);
-  $('gdl').classList.toggle('hide', !s.gcode); if (s.gcode) $('gdl').href = s.gcode;
-
-  $('det').classList.toggle('hide', !s.detected);
-  if (s.detected && !$('det').src.endsWith(s.detected)) $('det').src = s.detected;
-  // AI 선화일 때 왼쪽 그림은 AI가 그린 선화, 아니면 찾은 대상
-  const aiShown = s.info && s.info.kind === 'ai';
-  $('detlabel').classList.toggle('hide', !s.detected);
-  $('detlabel').textContent = aiShown ? 'AI가 그린 선화 — 이 선을 그대로 따라 그려요' : '찾은 대상';
-  $('aibox').classList.toggle('off', s.mode !== 'ai');
-  $('regen').disabled = busy || s.mode !== 'ai' || s.selected === null || !aiShown;
-  $('regen_cost').textContent = s.ai_model === 'pro' ? '약 210원' : '약 15원';
-  if (s.mode !== 'ai') $('adv').open = true;
-  document.querySelector(`input[name=mode][value="${s.mode}"]`).checked = true;
-  document.querySelectorAll('input[name=mode]').forEach(r => r.disabled = busy);
-  document.querySelectorAll('#aimodels button').forEach(b => { b.className = (s.mode === 'ai' && b.dataset.m === s.ai_model) ? 'sel' : ''; b.disabled = busy; });
-  document.querySelectorAll('#styles button').forEach(b => { b.className = b.dataset.style === s.style ? 'sel' : ''; b.disabled = busy; });
-  $('items').innerHTML = '';
-  if (s.items.length > 1) s.items.forEach((it, i) => {
-    const b = document.createElement('button');
-    b.textContent = `${i + 1}. ${it.name}`;
-    if (s.selected === i) b.className = 'sel';
-    b.disabled = busy;
-    b.onclick = () => post('/api/select', { index: i, mode: document.querySelector('input[name=mode]:checked').value }).then(poll);
-    $('items').appendChild(b);
-  });
-  loadPaths(s.paths).then(drawPaper);
-}
-
-async function poll() {
-  try {
-    const s = await (await fetch('/api/status')).json();
-    if (s.ver !== ver) { ver = s.ver; render(s); }
-  } catch (e) { $('msg').textContent = '서버 연결 끊김 (app.py 를 확인하세요)'; $('dot').className = 'dot err'; }
-}
-setInterval(poll, 300); poll();
-</script></body></html>"""
+# 화면은 ui.html 한 파일 (HTML·CSS·JS). 켤 때 한 번 읽는다
+PAGE = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html"), encoding="utf-8").read()
 
 
 def lan_ip():

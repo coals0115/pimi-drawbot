@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CACHE = os.path.join(HERE, "out", "ai_cache")
+CACHE = os.path.join(HERE, "out", "ai_cache")   # 예전 저장 위치 (히스토리로 옮김)
 # 화면에서 고르는 모델. 값: (fal 엔드포인트, 화면 이름, 장당 가격, 예시 그림). 12-13 fal 가격표 기준.
 # 12-13 사진 3장 × 모델 8개를 펜으로 그려질 모습까지 비교: klein 이 가장 싸고 빠르고 사고(검게 칠하기·지어내기)가 없어
 # 기본으로 정했다. 마음에 안 들면 같은 모델로 「다시 뽑기」(매번 결과가 다르다). Pro 는 더 닮게 뽑고 싶을 때만
@@ -77,30 +77,105 @@ def _call(model, png, key):
 
 
 def generate(img, model=DEFAULT, log=print, fresh=False):
-    """BGR 사진 → BGR 선화. model 은 MODELS 의 키. 실패하면 FALLBACK 모델로, 그래도 안 되면 예외.
-    fresh 면 저장해 둔 결과를 쓰지 않고 새로 뽑는다(「다시 뽑기」). 새 결과가 저장된 결과를 바꾼다"""
-    key = _key()
-    if not key:
-        raise RuntimeError("fal 키가 없어요 (FAL_KEY 또는 키체인 fal-api-key)")
+    """BGR 사진 → (BGR 선화, 히스토리 항목). model 은 MODELS 의 키. 실패하면 FALLBACK 모델로, 그래도 안 되면 예외.
+    같은 사진·모델을 전에 뽑았으면 가장 최근 것을 돈 없이 다시 쓴다. fresh 면 새로 뽑는다(「다시 뽑기」).
+    뽑은 것은 전부 히스토리에 남는다(지우지 않음)"""
     model = model if model in MODELS else DEFAULT
-    ok, buf = cv2.imencode(".png", img)
-    png = buf.tobytes()
-    os.makedirs(CACHE, exist_ok=True)
-    digest = hashlib.sha1(png).hexdigest()[:16]
+    png = cv2.imencode(".png", img)[1].tobytes()
+    digest = photo_digest(png)
     last = None
     for m in FALLBACK.get(model, [model]):
-        cached = os.path.join(CACHE, f"{digest}_{m}.png")
-        if os.path.exists(cached) and not fresh:
-            log(f"[genline] 같은 사진·모델({m}) → 저장해 둔 선화를 씀")
-            return cv2.imread(cached)
+        if not fresh:
+            e = latest(digest, m)
+            if e:
+                log(f"[genline] 같은 사진·모델({m}) → 히스토리의 선화를 씀 ({e['file']})")
+                return cv2.imread(os.path.join(HIST, digest, e["file"])), {**e, "digest": digest, "cached": True}
+        key = _key()
+        if not key:
+            raise RuntimeError("fal 키가 없어요 (FAL_KEY 또는 키체인 fal-api-key)")
         t = time.time()
         try:
             out = _call(MODELS[m][0], png, key)
-            log(f"[genline] {m} {time.time() - t:.1f}초")
-            with open(cached, "wb") as f:
-                f.write(out)
-            return cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_COLOR)
+            sec = time.time() - t
+            log(f"[genline] {m} {sec:.1f}초")
+            e = save(digest, png, m, out, sec=sec)
+            return cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_COLOR), {**e, "digest": digest, "cached": False}
         except Exception as e:
             last = e
             log(f"[genline] {m} 실패 → 다음 모델: {e}")
     raise RuntimeError(f"AI 선화 만들기 실패: {last}")
+
+
+# ---------------- 히스토리: 사진마다 폴더 하나, 뽑은 선화를 전부 보관 ----------------
+# out/ai_history/<사진 지문>/src.png (AI 에 보낸 사진) · <시각>_<모델>.png (뽑은 선화) · meta.json (항목 목록)
+HIST = os.path.join(HERE, "out", "ai_history")
+PRICE_USD = {"klein": 0.01, "nano2": 0.08, "pro": 0.15}
+
+
+def photo_digest(png):
+    return hashlib.sha1(png).hexdigest()[:16]
+
+
+def _meta(digest):
+    p = os.path.join(HIST, digest, "meta.json")
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    return {"digest": digest, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "entries": []}
+
+
+def _write_meta(digest, meta):
+    with open(os.path.join(HIST, digest, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=1)
+
+
+def save(digest, src_png, model, out_bytes, sec=None, note="", when=None):
+    """뽑은 선화 하나를 히스토리에 추가하고 그 항목을 돌려준다"""
+    d = os.path.join(HIST, digest)
+    os.makedirs(d, exist_ok=True)
+    if src_png is not None and not os.path.exists(os.path.join(d, "src.png")):
+        with open(os.path.join(d, "src.png"), "wb") as f:
+            f.write(src_png)
+    when = when or time.strftime("%Y-%m-%d %H:%M:%S")
+    name = when.replace("-", "").replace(":", "").replace(" ", "_") + f"_{model}.png"
+    n = 1
+    while os.path.exists(os.path.join(d, name)):            # 같은 초에 두 장이면 번호
+        name = name.replace(".png", f"_{n}.png"); n += 1
+    with open(os.path.join(d, name), "wb") as f:
+        f.write(out_bytes)
+    meta = _meta(digest)
+    e = {"file": name, "model": model, "time": when, "sec": round(sec, 1) if sec else None,
+         "usd": PRICE_USD.get(model), "note": note}
+    meta["entries"].append(e)
+    _write_meta(digest, meta)
+    return e
+
+
+def latest(digest, model):
+    es = [e for e in _meta(digest)["entries"] if e["model"] == model] if os.path.isdir(os.path.join(HIST, digest)) else []
+    return es[-1] if es else None
+
+
+def history():
+    """사진 목록 (최근에 뽑은 순). 사진마다 항목 목록(최근 순)"""
+    out = []
+    if not os.path.isdir(HIST):
+        return out
+    for digest in os.listdir(HIST):
+        d = os.path.join(HIST, digest)
+        if not os.path.isfile(os.path.join(d, "meta.json")):
+            continue
+        meta = _meta(digest)
+        es = [e for e in meta["entries"] if os.path.exists(os.path.join(d, e["file"]))]
+        if not es:
+            continue
+        out.append({"digest": digest, "has_src": os.path.exists(os.path.join(d, "src.png")),
+                    "last": max(e["time"] for e in es), "entries": es[::-1]})
+    return sorted(out, key=lambda p: p["last"], reverse=True)
+
+
+def load(digest, file):
+    """히스토리 항목 → (사진, 선화). 경로 밖으로 못 나가게 이름만 받는다"""
+    d = os.path.join(HIST, os.path.basename(digest))
+    src = cv2.imread(os.path.join(d, "src.png")) if os.path.exists(os.path.join(d, "src.png")) else None
+    return src, cv2.imread(os.path.join(d, os.path.basename(file)))
