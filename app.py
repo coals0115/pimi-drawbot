@@ -40,7 +40,7 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
     "paths": None,         # 그릴 선 (mm) 주소 — 화면에서 직접 그림
     "gcode": None,
     "mode": "auto",
-    "ai_model": "pro",     # AI 선화 모델 (genline.MODELS 키)
+    "ai_model": "klein",   # AI 선화 모델 (genline.MODELS 키)
     "style": db.line_style(),   # 진한 선 긋는 방식 (fill / edge2 / edge / single)
     "colors": None,
     "info": None,          # 선 개수, 길이, 예상 시간

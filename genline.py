@@ -26,7 +26,7 @@ MODELS = {
     "nano2": ("fal-ai/nano-banana-2/edit", "Nano Banana 2", "약 110원 · 13초", "nano2.jpg"),
     "pro": ("fal-ai/nano-banana-pro/edit", "Nano Banana Pro", "약 200원 · 20초 · 가장 깔끔", "pro.jpg"),
 }
-DEFAULT = "pro"
+DEFAULT = "klein"
 FALLBACK = {"pro": ["nano2"], "nano2": ["klein"], "klein": ["nano2"]}   # 실패하면 넘어갈 모델
 TIMEOUT = 90
 # 사람·안경 같은 대상 단어를 넣지 않는다: 넣으면 안경 없는 사진에도 안경을 그렸다(12-13)
