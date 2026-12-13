@@ -39,7 +39,7 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
     "detected": None,      # 인식 결과 그림 주소
     "paths": None,         # 그릴 선 (mm) 주소 — 화면에서 직접 그림
     "gcode": None,
-    "mode": "auto",
+    "mode": "ai",
     "ai_model": "klein",   # AI 선화 모델 (genline.MODELS 키)
     "style": db.line_style(),   # 진한 선 긋는 방식 (fill / edge2 / edge / single)
     "colors": None,
@@ -51,7 +51,7 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
 }
 work = {"img": None, "items": [], "gcode": None, "path_of_line": None, "ai": {}}   # ai: 모델 → (선화 그림, 대상)
 MODES = ("ai", "auto", "photo", "photo_nobg", "outline", "detail", "color")
-AI_MODELS = ("klein", "nano2", "pro")          # genline.MODELS 키 (genline 은 AI 선화를 고를 때만 불러온다)
+AI_MODELS = ("klein", "pro", "nano2")          # genline.MODELS 키 (genline 은 AI 선화를 고를 때만 불러온다)
 AI_SAMPLE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets", "ai_samples")
 G = {"grbl": None, "job": None, "port_arg": None, "fake_speed": 1.0}
 
@@ -138,7 +138,7 @@ def handle_upload(data):
 
 
 # ---------------- 2. 고르기 → 선 → 미리보기 ----------------
-def select(k, mode=None, style=None, ai_model=None):
+def select(k, mode=None, style=None, ai_model=None, regen=False):
     with lock:
         if S["state"] in BUSY or not (0 <= k < len(work["items"])):
             return False
@@ -146,6 +146,9 @@ def select(k, mode=None, style=None, ai_model=None):
             S["mode"] = mode
         if ai_model in AI_MODELS:
             S["ai_model"] = ai_model
+        if regen and S["mode"] == "ai":           # 다시 뽑기: 이 모델의 지난 결과를 버리고 새로 받는다
+            work["ai"].pop(S["ai_model"], None)
+            work["regen"] = True
         if style in db.LINE_STYLES:               # 화면의 버전 버튼. 다 그리면 machine.json 에도 남는다
             S["style"] = style
             db.CFG["pen"]["line_style"] = style
@@ -161,27 +164,32 @@ def build_job(k):
         if obj.get("svg") is not None:            # SVG: 방식과 상관없이 선을 그대로
             mode = "svg"
             paths, gcode, info, _ = db.build_svg(obj["svg"])
-        elif S["mode"] == "ai":                   # AI 가 선화로 다시 그린 그림을 캐릭터처럼 그대로 따라 그림
+        elif S["mode"] == "ai" and obj.get("kind") == "photo":   # 실사만 AI 로. 캐릭터·선 그림은 이미 선이 있어 돈을 안 쓴다
             import genline
             m = S["ai_model"]
             if m not in work["ai"]:
-                update(msg=f"AI({genline.MODELS[m][1]})가 사진을 선화로 다시 그리는 중...")
+                fresh = work.pop("regen", False)
+                update(msg=f"AI({genline.MODELS[m][1]})가 사진을 선화로 그리는 중... (약 10초)")
                 src = work["img"]
                 import lineart                    # 얼굴이 있으면 머리·어깨만 잘라 보낸다: 종이에 얼굴이 커야
                 box = lineart.face_box(src)       # 0.9mm 펜으로 코·눈썹·눈동자가 살아난다 (12-13 비교)
                 if box is not None:
                     x0, y0, x1, y1 = lineart.head_shoulders(src.shape, box, scale=2.8)
                     src = src[y0:y1, x0:x1]
-                gen = db.fit_size(genline.generate(src, m))
-                gobj = {**db.detect_objects(gen)[0], "kind": "ai"}   # AI 선화 전용 경로: 선을 빠짐없이 그대로
+                gen = db.fit_size(genline.generate(src, m, fresh=fresh))
+                # AI 선화 전용 경로(drawbot.ai_line_paths)는 마스크 없이 그림의 선을 빠짐없이 그대로 따라간다
+                gobj = {"name": "ai_lineart", "conf": 1.0, "kind": "ai", "mask": None}   # 이름이 파일 이름이 된다: 영문만
                 work["ai"][m] = (gen, gobj)
             gen, obj = work["ai"][m]
-            db.save_detections(gen, [obj], os.path.join(OUT, "detected.png"))
+            db.cv2.imwrite(os.path.join(OUT, "detected.png"), gen)     # 왼쪽엔 AI가 그린 그림을 표시 없이
             update(detected=f"/out/detected.png?v={time.time():.3f}")
             mode = "detail"
             paths, gcode, info = db.build(gen, obj, mode)
         else:
-            mode = db.resolve_mode(S["mode"], obj)      # 자동이면 사진/그림에 맞춰
+            # 자동이면 사진/그림에 맞춰. AI 선화를 골랐는데 캐릭터·선 그림이면 그 선을 그대로(안쪽 선까지)
+            mode = db.resolve_mode("auto" if S["mode"] == "ai" else S["mode"], obj)
+            db.save_detections(work["img"], work["items"], os.path.join(OUT, "detected.png"))   # AI 그림을 보던 뒤라도 원본으로
+            update(detected=f"/out/detected.png?v={time.time():.3f}")
             paths, gcode, info = db.build(work["img"], obj, mode)
         tag = obj["name"].replace(" ", "_")
         with open(os.path.join(OUT, f"{tag}.gcode"), "w") as f:
@@ -497,7 +505,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True})
         if path == "/api/select":
             try:
-                ok = select(int(req["index"]), req.get("mode"), req.get("style"), req.get("ai_model"))
+                ok = select(int(req["index"]), req.get("mode"), req.get("style"), req.get("ai_model"), bool(req.get("regen")))
             except (KeyError, ValueError):
                 return self.send_json(400, {"error": "번호가 이상해요"})
             self.send_json(200 if ok else 409, {"ok": ok})
@@ -556,11 +564,24 @@ PAGE = r"""<!doctype html>
   .items button.sel { background:var(--accent); color:#fff; border-color:var(--accent); }
   .mode { display:flex; flex-direction:column; gap:6px; font-size:14px; }
   .mode label { cursor:pointer; } .mode input { margin-right:6px; }
-  .aimodels { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin:2px 0 6px 22px; }
-  .aimodels button { display:flex; flex-direction:column; align-items:center; gap:3px; padding:5px; font-size:11px; line-height:1.3; background:#fff; border:2px solid #ddd; border-radius:8px; cursor:pointer; }
-  .aimodels button.sel { border-color:#2563eb; background:#eff6ff; }
-  .aimodels img { width:100%; aspect-ratio:1; object-fit:contain; background:#fff; }
-  .aimodels span { color:#666; text-align:center; }
+  .main-mode { display:flex; gap:8px; align-items:flex-start; padding:10px; border:2px solid var(--line); border-radius:10px; }
+  .main-mode:has(input:checked) { border-color:var(--accent); background:#f3f7fe; }
+  .main-mode em { font-style:normal; font-size:11px; background:var(--accent); color:#fff; padding:1px 6px; border-radius:99px; }
+  .main-mode small { color:var(--mute); line-height:1.4; }
+  .aibox { margin:2px 0 4px; }
+  .aibox.off { opacity:.45; pointer-events:none; }
+  .aimodels { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .aimodels button { display:flex; align-items:center; gap:8px; padding:6px; font-size:12px; line-height:1.35; text-align:left; background:#fff; border:2px solid var(--line); border-radius:10px; cursor:pointer; color:var(--ink); }
+  .aimodels button.sel { border-color:var(--accent); background:#f3f7fe; }
+  .aimodels img { width:52px; height:52px; object-fit:contain; background:#fff; border-radius:6px; flex:none; }
+  .aimodels span { color:var(--mute); } .aimodels b { color:var(--ink); }
+  .regen { width:100%; margin-top:8px; font-size:14px; padding:9px; }
+  .regen small { color:var(--mute); font-weight:400; }
+  .hint { font-size:12px; color:var(--mute); margin-top:6px; }
+  details#adv { margin-top:6px; border-top:1px solid var(--line); padding-top:8px; }
+  details#adv summary { cursor:pointer; font-size:13px; color:var(--mute); margin-bottom:6px; }
+  details#adv label { display:block; margin:4px 0; }
+  .viewlabel { font-size:12px; color:var(--mute); margin:12px 0 4px; }
   .stage { position:relative; }
   #status { display:flex; align-items:center; gap:10px; font-size:17px; font-weight:600; min-height:26px; }
   .dot { width:12px; height:12px; border-radius:50%; background:#bbb; flex:none; }
@@ -594,34 +615,42 @@ PAGE = r"""<!doctype html>
         <input type="file" id="file" accept="image/*,.svg" hidden>
         <b>파일 선택</b> 또는 여기로 끌어다 놓기
       </label>
+      <div class="viewlabel hide" id="detlabel"></div>
       <img id="det" class="hide" alt="찾은 대상">
     </div>
-    <div class="card hide" id="pick">
+    <div class="card" id="pick">
       <h2>2. 그리는 방식</h2>
       <div class="items" id="items"></div>
       <div class="mode">
-        <label><input type="radio" name="mode" value="ai"> AI 선화 (AI가 사진을 선화로 다시 그리고 그 선을 그대로 따라 그림)</label>
-        <div id="aimodels" class="aimodels">
-          <button data-m="klein"><img src="/ai_sample/klein.jpg" alt=""><b>FLUX.2 klein</b><span>약 15원 · 7초<br>배경을 남길 때가 있음</span></button>
-          <button data-m="nano2"><img src="/ai_sample/nano2.jpg" alt=""><b>Nano Banana 2</b><span>약 110원 · 13초</span></button>
-          <button data-m="pro"><img src="/ai_sample/pro.jpg" alt=""><b>Nano Banana Pro</b><span>약 200원 · 20초<br>가장 깔끔</span></button>
+        <label class="main-mode"><input type="radio" name="mode" value="ai">
+          <span><b>AI 선화</b> <em>추천</em><br><small>AI가 사진을 선화로 그리고, 그 선을 그대로 따라 그려요. 얼굴이 있으면 머리·어깨만 크게.
+          캐릭터·선 그림은 AI 없이 선을 그대로 써요.</small></span></label>
+        <div id="aibox" class="aibox">
+          <div id="aimodels" class="aimodels">
+            <button data-m="klein"><img src="/ai_sample/klein.jpg" alt=""><span><b>기본</b> FLUX.2 klein<br>약 15원 · 7초</span></button>
+            <button data-m="pro"><img src="/ai_sample/pro.jpg" alt=""><span><b>더 닮게</b> Nano Banana Pro<br>약 210원 · 20초</span></button>
+          </div>
+          <button class="btn regen" id="regen" disabled>↻ 다시 뽑기 <small id="regen_cost">약 15원</small></button>
+          <div class="hint">같은 사진도 뽑을 때마다 조금씩 달라요. 마음에 안 들면 다시 뽑기.</div>
         </div>
-        <label><input type="radio" name="mode" value="auto" checked> 자동 (사진은 사진 그대로, 그림은 선으로)</label>
-        <label><input type="radio" name="mode" value="photo"> 사진 그대로 (명암을 선 밀도로, 사진에 어울림)</label>
-        <label><input type="radio" name="mode" value="photo_nobg"> 사진 그대로, 배경 빼고 (사람·물체만 크게)</label>
-        <label><input type="radio" name="mode" value="detail"> 안쪽 선까지 (눈, 입, 무늬)</label>
-        <label><input type="radio" name="mode" value="outline"> 바깥 테두리만 (가장 빠름)</label>
-        <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
+        <details id="adv">
+          <summary>다른 방식 (AI 없이, 무료)</summary>
+          <label><input type="radio" name="mode" value="auto"> 자동 (사진은 사진 그대로, 그림은 선으로)</label>
+          <label><input type="radio" name="mode" value="photo"> 사진 그대로 (명암을 선 밀도로)</label>
+          <label><input type="radio" name="mode" value="photo_nobg"> 사진 그대로, 배경 빼고</label>
+          <label><input type="radio" name="mode" value="detail"> 안쪽 선까지 (선화 모델로 선 따기)</label>
+          <label><input type="radio" name="mode" value="outline"> 바깥 테두리만 (가장 빠름)</label>
+          <label><input type="radio" name="mode" value="color"> 색 영역 경계</label>
+          <h2 style="margin-top:12px">선 굵기 (검은 테두리 캐릭터에만)</h2>
+          <div class="items" id="styles">
+            <button data-style="fine">v1 촘촘히</button>
+            <button data-style="fill">v2 꽉 채우기</button>
+            <button data-style="edge2">v3 두 겹</button>
+            <button data-style="edge">v4 한 겹</button>
+            <button data-style="single">v5 한 줄</button>
+          </div>
+        </details>
       </div>
-      <h2 style="margin-top:14px">선 굵기 (버전)</h2>
-      <div class="items" id="styles">
-        <button data-style="fine">v1 사이트와 같게</button>
-        <button data-style="fill">v2 꽉 채우기</button>
-        <button data-style="edge2">v3 두 겹</button>
-        <button data-style="edge">v4 한 겹</button>
-        <button data-style="single">v5 한 줄</button>
-      </div>
-      <div class="hint" style="font-size:12px;color:#888;margin-top:6px">검은 테두리 그림에만 먹어요. 누르면 미리보기와 예상 시간이 바뀝니다. 왼쪽일수록 굵고 오래 걸려요.</div>
     </div>
     <div class="card small">
       <h2>기계</h2>
@@ -649,7 +678,8 @@ PAGE = r"""<!doctype html>
       <a class="btn hide" id="gdl" href="#">G-code 받기</a>
       <button class="btn" id="again">새 그림</button>
     </div>
-    <div class="paper-wrap"><canvas id="cv" width="420" height="594"></canvas></div>
+    <div class="viewlabel" style="text-align:center">펜으로 그려질 모습 (실제 펜 굵기)</div>
+    <div class="paper-wrap" style="margin-top:4px"><canvas id="cv" width="420" height="594"></canvas></div>
   </section>
 </main>
 <script>
@@ -691,6 +721,9 @@ document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
   if (S && S.selected !== null) post('/api/select', { index: S.selected, mode: r.value }).then(poll);
   else post('/api/settings', { mode: r.value }).then(poll);
 });
+$('regen').onclick = () => {
+  if (S && S.selected !== null) post('/api/select', { index: S.selected, mode: 'ai', regen: true }).then(poll);
+};
 document.querySelectorAll('#aimodels button').forEach(b => b.onclick = () => {
   const req = { mode: 'ai', ai_model: b.dataset.m };   // 모델을 누르면 AI 선화 방식으로 바꾸고 그 모델로 다시 그림
   if (S && S.selected !== null) post('/api/select', { index: S.selected, ...req }).then(poll);
@@ -795,7 +828,14 @@ function render(s) {
 
   $('det').classList.toggle('hide', !s.detected);
   if (s.detected && !$('det').src.endsWith(s.detected)) $('det').src = s.detected;
-  $('pick').classList.toggle('hide', !s.items.length);
+  // AI 선화일 때 왼쪽 그림은 AI가 그린 선화, 아니면 찾은 대상
+  const aiShown = s.info && s.info.kind === 'ai';
+  $('detlabel').classList.toggle('hide', !s.detected);
+  $('detlabel').textContent = aiShown ? 'AI가 그린 선화 — 이 선을 그대로 따라 그려요' : '찾은 대상';
+  $('aibox').classList.toggle('off', s.mode !== 'ai');
+  $('regen').disabled = busy || s.mode !== 'ai' || s.selected === null || !aiShown;
+  $('regen_cost').textContent = s.ai_model === 'pro' ? '약 210원' : '약 15원';
+  if (s.mode !== 'ai') $('adv').open = true;
   document.querySelector(`input[name=mode][value="${s.mode}"]`).checked = true;
   document.querySelectorAll('input[name=mode]').forEach(r => r.disabled = busy);
   document.querySelectorAll('#aimodels button').forEach(b => { b.className = (s.mode === 'ai' && b.dataset.m === s.ai_model) ? 'sel' : ''; b.disabled = busy; });
@@ -837,7 +877,7 @@ def main():
     ap = argparse.ArgumentParser(description="Drawbot 시연용 웹 화면")
     ap.add_argument("--grbl", help="플로터 포트 (COM3, /dev/cu.usbmodem1101, auto, fake=가짜 GRBL)")
     ap.add_argument("--fake-speed", type=float, default=1.0, help="가짜 GRBL 흉내 속도 배수")
-    ap.add_argument("--mode", choices=list(MODES), default="auto", help="처음 고를 그리기 방식 (ai = AI 선화)")
+    ap.add_argument("--mode", choices=list(MODES), default="ai", help="처음 고를 그리기 방식 (ai = AI 선화)")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--phone", action="store_true", help="같은 와이파이의 다른 기기에서도 접속 허용")
     a = ap.parse_args()

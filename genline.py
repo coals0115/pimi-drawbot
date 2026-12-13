@@ -20,14 +20,17 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, "out", "ai_cache")
-# 화면에서 고르는 모델. 값: (fal 엔드포인트, 화면 이름, 장당 가격, 예시 그림). 12-13 fal 가격표 기준
+# 화면에서 고르는 모델. 값: (fal 엔드포인트, 화면 이름, 장당 가격, 예시 그림). 12-13 fal 가격표 기준.
+# 12-13 사진 3장 × 모델 8개를 펜으로 그려질 모습까지 비교: klein 이 가장 싸고 빠르고 사고(검게 칠하기·지어내기)가 없어
+# 기본으로 정했다. 마음에 안 들면 같은 모델로 「다시 뽑기」(매번 결과가 다르다). Pro 는 더 닮게 뽑고 싶을 때만
 MODELS = {
-    "klein": ("fal-ai/flux-2/klein/4b/edit", "FLUX.2 klein", "약 15원 · 7초 · 배경을 남길 때가 있음", "klein.jpg"),
-    "nano2": ("fal-ai/nano-banana-2/edit", "Nano Banana 2", "약 110원 · 13초", "nano2.jpg"),
-    "pro": ("fal-ai/nano-banana-pro/edit", "Nano Banana Pro", "약 200원 · 20초 · 가장 깔끔", "pro.jpg"),
+    "klein": ("fal-ai/flux-2/klein/4b/edit", "FLUX.2 klein", "약 15원 · 7초", "klein.jpg"),
+    "pro": ("fal-ai/nano-banana-pro/edit", "Nano Banana Pro", "약 210원 · 20초", "pro.jpg"),
+    "nano2": ("fal-ai/nano-banana-2/edit", "Nano Banana 2", "약 110원 · 13초", "nano2.jpg"),   # 화면에는 없음, 대체용
 }
 DEFAULT = "klein"
-FALLBACK = {"pro": ["nano2"], "nano2": ["klein"], "klein": ["nano2"]}   # 실패하면 넘어갈 모델
+# 실패하면 넘어갈 모델. fal 요청이 가끔 네트워크 시간 초과로 실패해서(12-13 약 30번 중 5번) 같은 모델을 한 번 더 부른다
+FALLBACK = {"klein": ["klein", "nano2"], "pro": ["pro", "klein"], "nano2": ["nano2", "klein"]}
 TIMEOUT = 90
 # 사람·안경 같은 대상 단어를 넣지 않는다: 넣으면 안경 없는 사진에도 안경을 그렸다(12-13)
 PROMPT = ("Redraw this image as a clean black-and-white line drawing, like a coloring book page. "
@@ -73,8 +76,9 @@ def _call(model, png, key):
     raise TimeoutError(f"{model} {TIMEOUT}초 초과")
 
 
-def generate(img, model=DEFAULT, log=print):
-    """BGR 사진 → BGR 선화. model 은 MODELS 의 키. 실패하면 FALLBACK 모델로, 그래도 안 되면 예외"""
+def generate(img, model=DEFAULT, log=print, fresh=False):
+    """BGR 사진 → BGR 선화. model 은 MODELS 의 키. 실패하면 FALLBACK 모델로, 그래도 안 되면 예외.
+    fresh 면 저장해 둔 결과를 쓰지 않고 새로 뽑는다(「다시 뽑기」). 새 결과가 저장된 결과를 바꾼다"""
     key = _key()
     if not key:
         raise RuntimeError("fal 키가 없어요 (FAL_KEY 또는 키체인 fal-api-key)")
@@ -84,9 +88,9 @@ def generate(img, model=DEFAULT, log=print):
     os.makedirs(CACHE, exist_ok=True)
     digest = hashlib.sha1(png).hexdigest()[:16]
     last = None
-    for m in [model] + FALLBACK.get(model, []):
+    for m in FALLBACK.get(model, [model]):
         cached = os.path.join(CACHE, f"{digest}_{m}.png")
-        if os.path.exists(cached):
+        if os.path.exists(cached) and not fresh:
             log(f"[genline] 같은 사진·모델({m}) → 저장해 둔 선화를 씀")
             return cv2.imread(cached)
         t = time.time()
