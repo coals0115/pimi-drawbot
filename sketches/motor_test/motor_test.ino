@@ -16,28 +16,35 @@ const int EN_PIN = 8;
 const int LIMIT_PINS[] = {9, 10};
 const int N_LIMITS = sizeof(LIMIT_PINS) / sizeof(LIMIT_PINS[0]);
 
-// 속도: 점퍼 없음(풀스텝, 200스텝=1바퀴) 기준 200 = 초당 1바퀴 (GT2 20T면 40mm/s)
-// 점퍼 3개(DRV8825 1/32)면 같은 속도를 내려면 6400으로 올린다.
-const unsigned long STEPS_PER_SEC = 50;  // 디버깅: 힘이 약해 헛도는지 보려고 1/4 속도
+// 속도: 모터 기준(풀스텝 200스텝 = 1바퀴). 200 = 초당 1바퀴 (GT2 20T면 40mm/s)
+const unsigned long STEPS_PER_SEC = 200;  // 초당 1바퀴 (약 4cm/s)
+
+// 칸마다 드라이버 밑 점퍼(M0·M1·M2) 수가 달라서, 같은 속도로 돌리려면 칸별로 신호를 몇 배 보낸다.
+// 점퍼 없음 = 1, DRV8825 점퍼 3개 = 32. 한 칸만 느리거나 떨기만 하면 그 칸 배수를 32로 올려 본다.
+const unsigned long X_MICRO = 1;
+const unsigned long Y_MICRO = 1;
+const unsigned long Z_MICRO = 1;
 // 한 방향으로 가는 시간. 2000ms = 2바퀴 = 80mm.
 const unsigned long MOVE_MS = 2000;
 
 // true면 방향을 바꾸지 않고 + 방향으로만 계속 돈다 (전압 측정용).
 // 벨트가 걸려 있으면 끝에 부딪히므로, 벨트를 빼거나 끝에 닿기 전에 리셋/전원을 끈다.
-const bool ONE_WAY = true;
+const bool ONE_WAY = false;
 
 // 어떤 모터가 다른 모터와 반대로 돌아서 기계가 비틀리면 그 모터만 true로 바꾼다.
 const bool X_REVERSE = false;
 const bool Y_REVERSE = false;
 const bool Z_REVERSE = true;
 
-const unsigned long STEP_INTERVAL_US = 1000000UL / STEPS_PER_SEC;
+const unsigned long X_US = 1000000UL / (STEPS_PER_SEC * X_MICRO);
+const unsigned long Y_US = 1000000UL / (STEPS_PER_SEC * Y_MICRO);
+const unsigned long Z_US = 1000000UL / (STEPS_PER_SEC * Z_MICRO);
 
 bool stopped = false;
 bool dirPositive = true;
 int pressCount = 0;
 unsigned long phaseStart = 0;
-unsigned long lastStep = 0;
+unsigned long lastX = 0, lastY = 0, lastZ = 0;
 
 void setDir(bool positive) {
   digitalWrite(X_DIR, (positive != X_REVERSE) ? HIGH : LOW);
@@ -72,7 +79,7 @@ void setup() {
   digitalWrite(EN_PIN, LOW);
   setDir(dirPositive);
   phaseStart = millis();
-  lastStep = micros();
+  lastX = lastY = lastZ = micros();
   Serial.println("Start: +");
 }
 
@@ -100,11 +107,11 @@ void loop() {
   }
 
   unsigned long now = micros();
-  if (now - lastStep >= STEP_INTERVAL_US) {
-    lastStep = now;
-    digitalWrite(X_STEP, HIGH);
-    digitalWrite(Y_STEP, HIGH);
-    digitalWrite(Z_STEP, HIGH);
+  bool x = now - lastX >= X_US, y = now - lastY >= Y_US, z = now - lastZ >= Z_US;
+  if (x) { lastX += X_US; digitalWrite(X_STEP, HIGH); }
+  if (y) { lastY += Y_US; digitalWrite(Y_STEP, HIGH); }
+  if (z) { lastZ += Z_US; digitalWrite(Z_STEP, HIGH); }
+  if (x || y || z) {
     delayMicroseconds(5);
     digitalWrite(X_STEP, LOW);
     digitalWrite(Y_STEP, LOW);
