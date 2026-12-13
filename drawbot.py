@@ -635,11 +635,30 @@ def text_paths(text, height_mm=5.0, right_mm=195.0, base_mm=7.0):
     if not text.strip():
         return []
     font, scale, th = cv2.FONT_HERSHEY_SIMPLEX, 4.0, 6
-    (w, h), base = cv2.getTextSize(text, font, scale, th)
-    img = np.zeros((h + base + 20, w + 20), np.uint8)
-    cv2.putText(img, text, (10, h + 10), font, scale, 255, th, cv2.LINE_AA)
-    raw = trace_lines(prune(thin((img > 127).astype(np.uint8) * 255), 2), min_px=3)
-    k = height_mm / h                                   # 대문자 높이 = height_mm
+
+    def trace(s):
+        (w, h), base = cv2.getTextSize(s, font, scale, th)
+        img = np.zeros((h + base + 20, w + 20), np.uint8)
+        cv2.putText(img, s, (10, h + 10), font, scale, 255, th, cv2.LINE_AA)
+        ink = (img > 127).astype(np.uint8) * 255
+        raw = trace_lines(prune(thin(ink), 2), min_px=3)
+        # 마침표처럼 작은 점은 가는 선으로 깎으면 사라진다 → 점 하나를 짧은 획으로 남긴다
+        n, lab, st, cen = cv2.connectedComponentsWithStats(ink, connectivity=8)
+        for i in range(1, n):
+            hit = any(lab[int(round(y)), int(round(x))] == i
+                      for p, _ in raw for x, y in np.asarray(p)[:: max(1, len(p) // 8)]
+                      if 0 <= int(round(y)) < lab.shape[0] and 0 <= int(round(x)) < lab.shape[1])
+            if not hit:
+                cx, cy = cen[i]
+                raw.append((np.array([[cx - 1.5, cy], [cx + 1.5, cy]]), False))
+        return raw, w
+
+    # 대문자 높이를 getTextSize 가 아니라 실제로 그려지는 H 의 선 높이로 잰다
+    # (12-13: getTextSize 높이로 나눴더니 5mm 의도가 3mm 로 나왔다)
+    hy = np.vstack([np.asarray(p) for p, _ in trace("H")[0]])[:, 1]
+    cap_px, base_px = hy.max() - hy.min(), hy.max()
+    k = height_mm / cap_px
+    raw, w = trace(text)
     x_right = 10 + w
     out = []
     for p, closed in raw:
@@ -648,7 +667,7 @@ def text_paths(text, height_mm=5.0, right_mm=195.0, base_mm=7.0):
             p = np.vstack([p, p[:1]])
         mm = np.empty_like(p)
         mm[:, 0] = right_mm - (x_right - p[:, 0]) * k
-        mm[:, 1] = base_mm + (h + 10 - p[:, 1]) * k
+        mm[:, 1] = base_mm + (base_px - p[:, 1]) * k
         out.append(mm)
     return out
 
