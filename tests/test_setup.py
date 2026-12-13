@@ -29,7 +29,7 @@ def test_recommended_settings_written(factory, monkeypatch):
     f, g, cfg = factory
     feed(monkeypatch, ["y"])
     setup_grbl.Setup(g, cfg).recommended()
-    assert f.settings[100] == 80 and f.settings[110] == 5000 and f.settings[120] == 500
+    assert f.settings[100] == 5 and f.settings[110] == 5000 and f.settings[120] == 500
 
 
 def test_pen_servo_finds_value_and_saves(factory, monkeypatch):

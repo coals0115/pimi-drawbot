@@ -25,7 +25,7 @@ def square(cfg, x=20, y=20, size=40, times=1):
 
 def test_banner_and_settings(conn):
     s = conn.read_settings()
-    assert s[100] == 80 and s[110] == 5000
+    assert s[100] == 5 and s[110] == 5000
     assert conn.status["state"] == "Idle"
 
 

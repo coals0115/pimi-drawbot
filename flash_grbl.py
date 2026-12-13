@@ -92,6 +92,13 @@ def upload(port, cli=None, run=subprocess.run):
     print(f"GRBL 서보 버전을 {port} 에 올립니다 (10-20초)...")
     r = run([cli, "upload", "-p", port, "-b", FQBN, "-i", HEX, "--verify"], capture_output=True, text=True)
     out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode != 0 and "verification mismatch" in out.lower():
+        # 일부 호환 보드(USB 이름 「Generic CDC」)는 USB 로 보낼 때 페이지 몇 개가 깨진다(12/13 실측:
+        # 매번 다른 페이지 1-2개, 페이지 안 같은 자리). 전체를 다시 올려도 또 다른 곳이 깨지므로 틀린 페이지만 다시 쓴다
+        print("몇 군데가 잘못 써졌어요. 틀린 부분만 다시 씁니다...")
+        repair(port, out, cli=cli, run=run)
+        print("올렸어요.")
+        return
     if r.returncode != 0:
         hint = ""
         low = out.lower()
@@ -102,6 +109,87 @@ def upload(port, cli=None, run=subprocess.run):
             hint = "\n→ 보드가 대답하지 않아요. USB 를 다시 꽂고, 보드가 UNO 가 맞는지 확인하세요"
         raise FlashError(f"올리기 실패:\n{out.strip()[-800:]}{hint}")
     print("올렸어요.")
+
+
+# ---------------- 틀린 페이지만 다시 쓰기 ----------------
+PAGE = 128                                   # ATmega328P 플래시 페이지 크기(바이트)
+
+
+def read_hex(path=HEX):
+    """인텔 HEX 를 {주소: 바이트} 로 읽는다"""
+    mem, base = {}, 0
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line.startswith(":"):
+                continue
+            n, a, t = int(line[1:3], 16), int(line[3:7], 16), int(line[7:9], 16)
+            if t == 0:
+                for i in range(n):
+                    mem[base + a + i] = int(line[9 + 2 * i:11 + 2 * i], 16)
+            elif t == 2:
+                base = int(line[9:13], 16) * 16
+            elif t == 4:
+                base = int(line[9:13], 16) << 16
+    return mem
+
+
+def page_hex(mem, pages):
+    """주어진 페이지만 담은 인텔 HEX 글. 펌웨어에 없는 바이트는 0xFF(빈 플래시)"""
+    out = []
+    for page in pages:
+        for off in range(0, PAGE, 16):
+            a = page + off
+            rec = [16, (a >> 8) & 255, a & 255, 0] + [mem.get(a + i, 0xFF) for i in range(16)]
+            out.append(":" + "".join(f"{x:02X}" for x in rec) + f"{(-sum(rec)) & 255:02X}")
+    out.append(":00000001FF")
+    return "\n".join(out) + "\n"
+
+
+def bad_pages(text):
+    """avrdude 대조 실패 글에서 틀린 페이지 시작 주소들. avrdude 는 틀린 곳을 앞에서 몇 개만 보여 준다"""
+    import re
+    return sorted({int(a, 16) & ~(PAGE - 1) for a in re.findall(r"at addr (0x[0-9a-fA-F]+)", text)})
+
+
+def find_avrdude(cli, run=subprocess.run):
+    """arduino-cli 가 arduino:avr 와 함께 깐 avrdude 와 설정 파일"""
+    import glob
+    r = run([cli, "config", "get", "directories.data"], capture_output=True, text=True)
+    roots = [(r.stdout or "").strip(), os.path.expanduser("~/Library/Arduino15"),
+             os.path.expandvars(r"%LOCALAPPDATA%\Arduino15"), os.path.expanduser("~/.arduino15")]
+    for root in roots:
+        if not root:
+            continue
+        for d in sorted(glob.glob(os.path.join(root, "packages", "arduino", "tools", "avrdude", "*")), reverse=True):
+            exe = os.path.join(d, "bin", "avrdude.exe" if os.name == "nt" else "avrdude")
+            conf = os.path.join(d, "etc", "avrdude.conf")
+            if os.path.isfile(exe) and os.path.isfile(conf):
+                return exe, conf
+    raise FlashError("avrdude 를 못 찾았어요. `arduino-cli core install arduino:avr` 를 한 번 실행하세요")
+
+
+def repair(port, first_out, cli=None, run=subprocess.run, rounds=20):
+    """대조에서 틀린 페이지만 지우지 않고(-D) 다시 쓰고, 전체를 다시 대조한다. 다 맞을 때까지 되풀이"""
+    import tempfile
+    exe, conf = find_avrdude(cli or find_cli(), run)
+    mem = read_hex()
+    base = [exe, f"-C{conf}", "-q", "-patmega328p", "-carduino", f"-P{port}", "-b115200", "-D"]
+    out = first_out
+    with tempfile.TemporaryDirectory() as d:
+        tmp = os.path.join(d, "pages.hex")
+        for _ in range(rounds):
+            pages = bad_pages(out)
+            if not pages:
+                raise FlashError(f"올리기 실패(대조):\n{out.strip()[-800:]}")
+            with open(tmp, "w") as f:
+                f.write(page_hex(mem, pages))
+            run(base + [f"-Uflash:w:{tmp}:i"], capture_output=True, text=True)
+            r = run(base + [f"-Uflash:v:{HEX}:i"], capture_output=True, text=True)
+            if r.returncode == 0:
+                return
+            out = (r.stdout or "") + (r.stderr or "")
+    raise FlashError(f"{rounds}번 다시 써도 대조가 안 맞아요. USB 선을 바꾸거나 다른 USB 포트에 꽂고 다시 실행하세요")
 
 
 # ---------------- 한 번에 ----------------

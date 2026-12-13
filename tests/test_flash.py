@@ -137,3 +137,58 @@ def test_setup_declined_flash_exits(monkeypatch):
     monkeypatch.setattr(builtins, "input", lambda prompt="": "n")
     with pytest.raises(SystemExit):
         setup_grbl.open_or_flash("auto", flash=lambda p: pytest.fail("묻고 아니라 했는데 올림"))
+
+
+# ---------------- 틀린 페이지만 다시 쓰기 (12/13 「Generic CDC」 보드 실측) ----------------
+MISMATCH = ("Warning: flash verification mismatch\n"
+            "  device 0x66 != input 0x8f at addr 0x3baf (error)\n"
+            "  device 0xeb != input 0xcf at addr 0x45af (error)\nError: flash verification mismatch\n")
+
+
+def test_bad_pages_from_avrdude_output():
+    assert flash_grbl.bad_pages(MISMATCH) == [0x3b80, 0x4580]
+    assert flash_grbl.bad_pages("nothing") == []
+
+
+def test_page_hex_round_trip(tmp_path):
+    mem = flash_grbl.read_hex()
+    p = tmp_path / "p.hex"
+    p.write_text(flash_grbl.page_hex(mem, [0x3b80]))
+    got = flash_grbl.read_hex(str(p))
+    assert sorted(got) == list(range(0x3b80, 0x3c00))
+    assert all(got[a] == mem.get(a, 0xFF) for a in got)
+
+
+class DudeRunner(Runner):
+    """arduino-cli upload 는 대조 실패, avrdude 는 페이지 다시 쓰기 → 대조 결과를 차례로"""
+    def __init__(self, verify_results):
+        super().__init__(upload_rc=1, upload_out=MISMATCH)
+        self.verify_results = list(verify_results)
+
+    def __call__(self, cmd, **kw):
+        if cmd[1:3] == ["config", "get"]:
+            self.calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "/nowhere", "")
+        if cmd[0].endswith("avrdude"):
+            self.calls.append(cmd)
+            if cmd[-1].startswith("-Uflash:v:"):
+                rc, out = self.verify_results.pop(0)
+                return subprocess.CompletedProcess(cmd, rc, "", out)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return super().__call__(cmd, **kw)
+
+
+def test_upload_repairs_mismatched_pages(monkeypatch):
+    monkeypatch.setattr(flash_grbl, "find_avrdude", lambda cli, run=None: ("/x/avrdude", "/x/avrdude.conf"))
+    run = DudeRunner([(1, "Error: flash verification mismatch\n  device 0x1 != input 0x2 at addr 0x062f (error)"),
+                      (0, "")])
+    flash_grbl.upload("/dev/x", cli="arduino-cli", run=run)
+    writes = [c for c in run.calls if c[0] == "/x/avrdude" and c[-1].startswith("-Uflash:w:")]
+    assert len(writes) == 2 and all("-D" in c for c in writes)
+
+
+def test_upload_repair_gives_up(monkeypatch):
+    monkeypatch.setattr(flash_grbl, "find_avrdude", lambda cli, run=None: ("/x/avrdude", "/x/avrdude.conf"))
+    run = DudeRunner([(1, MISMATCH)] * 3)
+    with pytest.raises(flash_grbl.FlashError, match="USB"):
+        flash_grbl.repair("/dev/x", MISMATCH, cli="arduino-cli", run=run, rounds=3)
