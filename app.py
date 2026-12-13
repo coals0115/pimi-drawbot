@@ -48,7 +48,8 @@ S = {                      # 지금 상태 (웹페이지가 0.3초마다 물어�
     "job": None,           # 그리는 중 정보
     "ver": 0,
 }
-work = {"img": None, "items": [], "gcode": None, "path_of_line": None}
+work = {"img": None, "items": [], "gcode": None, "path_of_line": None, "ai": None}   # ai: (선화 그림, 대상) 캐시
+MODES = ("ai", "auto", "photo", "photo_nobg", "outline", "detail", "color")
 G = {"grbl": None, "job": None, "port_arg": None, "fake_speed": 1.0}
 
 
@@ -124,7 +125,7 @@ def handle_upload(data):
         update(state="error", msg=f"대상 찾기 실패: {e}")
         return 500, {"error": str(e)}
     db.save_detections(img, items, os.path.join(OUT, "detected.png"))
-    work["img"], work["items"] = img, items
+    work["img"], work["items"], work["ai"] = img, items, None
     update(state="detected", msg="그릴 대상과 방식을 고르세요",
            items=[{"name": o["name"], "conf": round(o["conf"], 2), "kind": o.get("kind")} for o in items],
            detected=f"/out/detected.png?v={time.time():.0f}")
@@ -138,7 +139,7 @@ def select(k, mode=None, style=None):
     with lock:
         if S["state"] in BUSY or not (0 <= k < len(work["items"])):
             return False
-        if mode in ("auto", "photo", "photo_nobg", "outline", "detail", "color"):
+        if mode in MODES:
             S["mode"] = mode
         if style in db.LINE_STYLES:               # 화면의 버전 버튼. 다 그리면 machine.json 에도 남는다
             S["style"] = style
@@ -155,6 +156,18 @@ def build_job(k):
         if obj.get("svg") is not None:            # SVG: 방식과 상관없이 선을 그대로
             mode = "svg"
             paths, gcode, info, _ = db.build_svg(obj["svg"])
+        elif S["mode"] == "ai":                   # AI 가 선화로 다시 그린 그림을 캐릭터처럼 그대로 따라 그림
+            if work["ai"] is None:
+                import genline
+                update(msg="AI가 사진을 선화로 다시 그리는 중... (약 20초)")
+                gen = db.fit_size(genline.generate(work["img"]))
+                gobj = db.detect_objects(gen)[0]
+                db.save_detections(gen, [gobj], os.path.join(OUT, "detected.png"))
+                work["ai"] = (gen, gobj)
+                update(detected=f"/out/detected.png?v={time.time():.0f}")
+            gen, obj = work["ai"]
+            mode = "detail"
+            paths, gcode, info = db.build(gen, obj, mode)
         else:
             mode = db.resolve_mode(S["mode"], obj)      # 자동이면 사진/그림에 맞춰
             paths, gcode, info = db.build(work["img"], obj, mode)
@@ -550,6 +563,7 @@ PAGE = r"""<!doctype html>
       <h2>2. 그리는 방식</h2>
       <div class="items" id="items"></div>
       <div class="mode">
+        <label><input type="radio" name="mode" value="ai"> AI 선화 (AI가 사진을 선화로 다시 그리고 그대로 따라 그림, 약 20초·200원)</label>
         <label><input type="radio" name="mode" value="auto" checked> 자동 (사진은 사진 그대로, 그림은 선으로)</label>
         <label><input type="radio" name="mode" value="photo"> 사진 그대로 (명암을 선 밀도로, 사진에 어울림)</label>
         <label><input type="radio" name="mode" value="photo_nobg"> 사진 그대로, 배경 빼고 (사람·물체만 크게)</label>
@@ -774,7 +788,7 @@ def main():
     ap = argparse.ArgumentParser(description="Drawbot 시연용 웹 화면")
     ap.add_argument("--grbl", help="플로터 포트 (COM3, /dev/cu.usbmodem1101, auto, fake=가짜 GRBL)")
     ap.add_argument("--fake-speed", type=float, default=1.0, help="가짜 GRBL 흉내 속도 배수")
-    ap.add_argument("--mode", choices=["auto", "photo", "photo_nobg", "detail", "color", "outline"], default="auto", help="처음 고를 그리기 방식")
+    ap.add_argument("--mode", choices=list(MODES), default="auto", help="처음 고를 그리기 방식 (ai = AI 선화)")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--phone", action="store_true", help="같은 와이파이의 다른 기기에서도 접속 허용")
     a = ap.parse_args()
