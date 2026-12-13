@@ -14,8 +14,8 @@ GRBL 처음 설정 도우미 — 조립한 날 이것 하나로 기계를 맞춘
   6. 리밋 스위치·원점 찾기 스위치가 눌리는지 확인하고 $H(원점 찾기)를 켠다. 켜면 전원을 켤 때마다 같은 자리에서 시작
   7. 종이 원점 맞추기      키로 펜을 종이 왼쪽 아래 모서리에 옮기고 그 자리를 원점(0,0)으로 저장
   8. 시험 그리기           종이 여백에 네모와 대각선을 그려 크기·방향을 확인하고, 걸린 시간을 잰다
-  9. 종이 범위 맞추기      키로 펜을 종이 네 모서리(왼쪽 위부터 시계 방향)에 대면, 왼쪽 아래를 원점으로 저장하고
-                           기계가 보고한 거리와 A4(210×297) 차이로 $100·$101 을 고친다 (5번을 자 없이)
+  9. 종이 범위 맞추기      방향키로 펜을 종이 네 모서리(왼쪽 위부터 시계 방향)에 대면, 그 안쪽 직사각형을
+                           그림 영역으로 저장하고 펜을 그 왼쪽 아래(새 원점)에 세워 둔다. 끝나면 그리기 서버를 켠다
 
 설정 값의 뜻은 GRBL v1.1 위키(Configuration)를 따른다.
 """
@@ -399,9 +399,9 @@ class Setup:
             sys.stdout.flush()
 
     def paper_area(self):
-        """종이 네 모서리를 왼쪽 위부터 시계 방향(왼쪽 위 → 오른쪽 위 → 오른쪽 아래 → 왼쪽 아래)으로 찍는다.
-        종이가 정말 A4(210×297)라는 것을 자 대신 써서, 기계가 보고한 가로·세로 길이로 $100·$101 을 고치고,
-        마지막 왼쪽 아래 모서리(펜이 거기 있다)를 원점(0,0)으로 저장한다. 왼쪽 변이 기울었으면 알려 준다"""
+        """종이 네 모서리를 왼쪽 위부터 시계 방향(왼쪽 위 → 오른쪽 위 → 오른쪽 아래 → 왼쪽 아래)으로 찍고,
+        네 점 안쪽의 반듯한 직사각형을 그림 영역(paper.width·height)으로 저장한다. 펜은 그 왼쪽 아래(새 원점)에 세워 둔다.
+        거리 설정·보드의 원점 저장은 건드리지 않는다. 종이가 기울었으면 알려 준다"""
         import math
         g, cfg = self.g, self.cfg
         pw, ph = 210.0, 297.0
@@ -419,44 +419,30 @@ class Setup:
         for n in names:
             print(f"  {n:<6}  X {pts[n][0]:7.1f}   Y {pts[n][1]:7.1f}")
         tl, tr, br, bl = (pts[n] for n in names)
-        w_rep = (math.dist(tl, tr) + math.dist(bl, br)) / 2
-        h_rep = (math.dist(bl, tl) + math.dist(br, tr)) / 2
+        # 네 점 안에 들어가는 반듯한 직사각형을 그림 영역으로 쓴다 (12-13 사용자: 「대충 직사각형으로, 종이 좀 잘려도 된다」).
+        # 거리 설정($100·$101)은 건드리지 않는다: 모서리를 클립 때문에 끝까지 못 찍으면 길이가 짧게 나와 그림이 찌그러진다
+        x0, x1 = max(tl[0], bl[0]), min(tr[0], br[0])
+        y0, y1 = max(bl[1], br[1]), min(tl[1], tr[1])
+        w, h = round(x1 - x0, 1), round(y1 - y0, 1)
         tilt = math.degrees(math.atan2(tl[0] - bl[0], tl[1] - bl[1]))
-        print(f"\n기계가 잰 종이: 가로 {w_rep:.1f}mm, 세로 {h_rep:.1f}mm (A4 는 210 × 297), 왼쪽 변 기울기 {tilt:+.1f}도")
+        if w < 50 or h < 50:
+            print(f"\n직사각형이 너무 작아요 (가로 {w}mm × 세로 {h}mm). 모서리 순서를 확인하고 다시 해 주세요.")
+            return
+        print(f"\n그림 영역: 가로 {w:g}mm × 세로 {h:g}mm (찍은 네 점 안쪽 직사각형)")
         if abs(tilt) > 1.0:
-            print(f"  종이가 {abs(tilt):.1f}도 기울어 있어요. 그림도 그만큼 비스듬히 놓입니다. 똑바로 하려면 종이를 돌려 고정한 뒤 다시 하세요.")
-        s = g.read_settings()
-        new = {}
-        for k, rep, real in ((100, w_rep, pw), (101, h_rep, ph)):
-            ratio = rep / real
-            if not 0.5 < ratio < 2.0:
-                print(f"${k}: 잰 길이 {rep:.1f}mm 대 실제 {real:.0f}mm — 차이가 너무 커서 그만둡니다. 모서리를 다시 찍어 주세요.")
-                return
-            if abs(ratio - 1) > 0.005:
-                new[k] = round(s[k] * ratio, 3)
-        if new:
-            if not yes("거리 설정을 고칠까요? " + ", ".join(f"${k} {s[k]:g} → {v:g}" for k, v in new.items())):
-                new = {}
-            for k, v in new.items():
-                g.command(f"${k}={v:g}")
-                time.sleep(0.3)                   # 위키: EEPROM 쓰는 동안 직렬 수신이 멈춘다
-                cfg["grbl"][f"${k}"] = v
-            g.wait_status(1.0); g.wait_status(1.0)
-        else:
-            print("거리 설정은 맞아요 (0.5% 안).")
-        # 펜은 지금 왼쪽 아래 모서리에 있다. 스텝/mm 를 바꾼 뒤에 원점을 잡아야 mm 로 저장된 원점이 어긋나지 않는다
-        g.command("G10 L20 P1 X0 Y0")
+            print(f"  종이가 {abs(tilt):.1f}도 기울어 있어서, 종이 가장자리가 조금 잘릴 수 있어요.")
+        # 이 보드는 서버가 연결할 때마다 리셋돼 「그 순간 펜 자리」를 원점으로 잡는다.
+        # 그래서 원점을 보드에 저장하지 않고(G54 = 0), 펜을 직사각형 왼쪽 아래에 세워 둔다
+        g.command("G90")
+        g.command(f"G0 X{x0:.2f} Y{y0:.2f}")
+        g.finish_motion()
+        g.command("G10 L2 P1 X0 Y0")
         g.wait_status(1.0); g.wait_status(1.0)
-        cfg["paper"]["width"], cfg["paper"]["height"] = pw, ph
+        cfg["paper"]["width"], cfg["paper"]["height"] = w, h
         machine.save(cfg)
-        print(f"저장했어요: 원점 = 종이 왼쪽 아래 모서리, 종이 {pw:g}×{ph:g}mm, 여백 {cfg['paper']['margin']}mm, "
+        print(f"저장했어요: 종이(그림 영역) {w:g}×{h:g}mm, 여백 {cfg['paper']['margin']}mm, "
               f"아래 추가 여백 {cfg['paper'].get('bottom_extra', 0)}mm")
-        if yes("맞는지 볼까요? 펜을 든 채 오른쪽 위 모서리로 갔다가 돌아옵니다"):
-            g.command(f"G0 X{pw:g} Y{ph:g}")
-            g.finish_motion()
-            ask("펜이 종이 오른쪽 위 모서리에 있으면 엔터 (원점으로 돌아갑니다)")
-            g.command("G0 X0 Y0")
-            g.finish_motion()
+        print("펜을 직사각형 왼쪽 아래(새 원점)에 세워 뒀어요. 펜을 손으로 옮기지 말고 그리기 서버를 켜세요.")
 
     # ---------------- 8 ----------------
     def test_draw(self):
