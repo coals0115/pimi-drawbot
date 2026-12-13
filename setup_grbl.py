@@ -14,6 +14,8 @@ GRBL 처음 설정 도우미 — 조립한 날 이것 하나로 기계를 맞춘
   6. 리밋 스위치·원점 찾기 스위치가 눌리는지 확인하고 $H(원점 찾기)를 켠다. 켜면 전원을 켤 때마다 같은 자리에서 시작
   7. 종이 원점 맞추기      키로 펜을 종이 왼쪽 아래 모서리에 옮기고 그 자리를 원점(0,0)으로 저장
   8. 시험 그리기           종이 여백에 네모와 대각선을 그려 크기·방향을 확인하고, 걸린 시간을 잰다
+  9. 종이 범위 맞추기      키로 펜을 종이 왼쪽 아래 → 오른쪽 위 모서리에 대면, 원점을 저장하고
+                           기계가 보고한 거리와 A4(210×297) 차이로 $100·$101 을 고친다 (5번을 자 없이)
 
 설정 값의 뜻은 GRBL v1.1 위키(Configuration)를 따른다.
 """
@@ -273,6 +275,110 @@ class Setup:
                 g.finish_jog()
                 g.wait_status(1.0)
 
+    # ---------------- 9 ----------------
+    def _jog_until_enter(self, what):
+        """키로 펜을 옮기다 엔터면 그 자리 작업 좌표 (x, y), q 면 None. 7번과 같은 키"""
+        g, step = self.g, 10.0
+        print(f"\n펜을 {what}로 옮기세요. 펜 끝이 모서리에 딱 닿게 1mm 걸음으로 마무리하세요.")
+        print("  a/d = 왼쪽/오른쪽, w/s = 위/아래 (여러 번은 www), 1 = 1mm 걸음, 0 = 10mm 걸음, 5 = 50mm 걸음,")
+        print("  p = 펜 내려 보기, u = 펜 올리기, 엔터만 = 여기로 정하기, q = 그만두기")
+        moves = {"a": ("X", -1), "d": ("X", 1), "w": ("Y", 1), "s": ("Y", -1)}
+        while True:
+            pos = g.status.get("wpos")
+            k = ask(f"[걸음 {step:g}mm, 위치 {[round(v, 1) for v in pos[:2]] if pos else '?'}]").lower()
+            if k == "":
+                for ln in machine.pen_up_lines(self.cfg):
+                    g.command(ln)
+                g.finish_motion()
+                g.wait_status(1.0); g.wait_status(1.0)
+                p = g.status.get("wpos")
+                return (p[0], p[1]) if p else None
+            if k == "q":
+                return None
+            if k in ("1", "0", "5"):
+                step = {"1": 1.0, "0": 10.0, "5": 50.0}[k]
+            elif k == "p":
+                for ln in machine.pen_down_lines(self.cfg):
+                    g.command(ln)
+            elif k == "u":
+                for ln in machine.pen_up_lines(self.cfg):
+                    g.command(ln)
+            else:
+                for ch in k:
+                    if ch in moves:
+                        ax, sgn = moves[ch]
+                        g.command(f"$J=G91 {ax}{sgn * step:g} F3000")
+                g.finish_jog()
+                g.wait_status(1.0)
+
+    def paper_area(self):
+        """종이 왼쪽 아래 모서리 → 원점, 오른쪽 위 모서리 → 기계가 보고한 거리로 $100·$101 을 고친다.
+        종이가 정말 A4(210×297)라는 것을 자 대신 쓴다. 기계가 오른쪽 위까지 못 가면 자로 잰 값을 받는다"""
+        g, cfg = self.g, self.cfg
+        pw, ph = 210.0, 297.0
+        for ln in machine.pen_up_lines(cfg):
+            g.command(ln)
+        if self._jog_until_enter("종이 왼쪽 아래 모서리") is None:
+            return
+        g.command("G10 L20 P1 X0 Y0")
+        g.wait_status(1.0); g.wait_status(1.0)
+        print("여기를 원점(0,0)으로 저장했어요.")
+        print("\n이제 오른쪽 위 모서리입니다. 기계가 거기까지 못 가면, 갈 수 있는 데까지 가서 엔터를 누르세요.")
+        p = self._jog_until_enter("종이 오른쪽 위 모서리")
+        if p is None:
+            return
+        x, y = p
+        print(f"기계가 보고한 위치: X {x:.1f}mm, Y {y:.1f}mm (종이 모서리면 210, 297 이어야 함)")
+        at_corner = yes("펜이 정확히 종이 오른쪽 위 모서리에 있나요? (못 가서 중간에 멈췄으면 n)")
+        if at_corner:
+            real_x, real_y = pw, ph
+        else:
+            try:
+                real_x = float(ask("펜 끝에서 종이 왼쪽 끝까지 실제 거리 (mm, 자로)"))
+                real_y = float(ask("펜 끝에서 종이 아래 끝까지 실제 거리 (mm, 자로)"))
+            except ValueError:
+                print("숫자로 적어 주세요. 그만둡니다.")
+                return
+        s = g.read_settings()
+        new = {}
+        for k, rep, real in ((100, x, real_x), (101, y, real_y)):
+            if rep <= 0 or real <= 0:
+                print(f"${k}: 위치가 0 이하라 계산할 수 없어요 (원점을 다시 맞추세요).")
+                return
+            ratio = rep / real
+            if not 0.5 < ratio < 2.0:
+                print(f"${k}: 보고 {rep:.1f}mm 대 실제 {real:.1f}mm — 차이가 너무 커서 고치지 않아요. 축 방향($3)·원점을 먼저 보세요.")
+                return
+            if abs(ratio - 1) > 0.005:
+                new[k] = round(s[k] * ratio, 3)
+        if new:
+            print("거리 설정을 고칩니다: " + ", ".join(f"${k} {s[k]:g} → {v:g}" for k, v in new.items()))
+            for k, v in new.items():
+                g.command(f"${k}={v:g}")
+                time.sleep(0.3)                   # 위키: EEPROM 쓰는 동안 직렬 수신이 멈춘다
+                cfg["grbl"][f"${k}"] = v
+            # 원점(G54)은 mm 로 저장돼 있어 스텝/mm 를 바꾸면 어긋난다. 펜이 있는 이 자리의 실제 거리로 다시 잡는다
+            g.wait_status(1.0); g.wait_status(1.0)
+            g.command(f"G10 L20 P1 X{real_x:g} Y{real_y:g}")
+            g.wait_status(1.0); g.wait_status(1.0)
+        else:
+            print("거리 설정은 맞아요 (0.5% 안).")
+        # 기계가 닿는 범위: 모서리까지 갔으면 A4 전체, 아니면 닿은 데까지(+여백)만 쓰게 종이 크기를 줄인다
+        m = cfg["paper"]["margin"]
+        cfg["paper"]["width"] = pw if at_corner else round(min(pw, real_x + m), 1)
+        cfg["paper"]["height"] = ph if at_corner else round(min(ph, real_y + m), 1)
+        machine.save(cfg)
+        print(f"저장했어요: 종이 {cfg['paper']['width']}×{cfg['paper']['height']}mm, 여백 {m}mm, "
+              f"아래 추가 여백 {cfg['paper'].get('bottom_extra', 0)}mm")
+        g.command("G0 X0 Y0")
+        g.finish_motion()
+        if new and yes("고친 값이 맞는지 볼까요? 펜을 든 채 오른쪽 위 모서리로 갑니다"):
+            g.command(f"G0 X{cfg['paper']['width']:g} Y{cfg['paper']['height']:g}")
+            g.finish_motion()
+            ask("펜이 종이 오른쪽 위 모서리에 있으면 엔터 (원점으로 돌아갑니다)")
+            g.command("G0 X0 Y0")
+            g.finish_motion()
+
     # ---------------- 8 ----------------
     def test_draw(self):
         pw, ph, m = self.cfg["paper"]["width"], self.cfg["paper"]["height"], self.cfg["paper"]["margin"]
@@ -300,6 +406,7 @@ MENU = [
     ("6", "리밋 스위치·원점 찾기", "limits"),
     ("7", "종이 원점 맞추기", "origin"),
     ("8", "시험 그리기", "test_draw"),
+    ("9", "종이 범위 맞추기 (모서리 두 곳)", "paper_area"),
 ]
 
 
