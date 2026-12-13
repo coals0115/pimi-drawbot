@@ -200,20 +200,32 @@ def select(k, mode=None, style=None, ai_model=None, regen=False):
 
 
 def apply_layout(paths, gcode, info):
-    """종이에 놓기: 그림 크기(가운데 기준 %)와 아래 여백 오른쪽 서명. 기본값(100%, 서명 없음)이면 그대로"""
+    """종이에 놓기: 그림 크기(가운데 기준 %), 아래쪽 추가 여백(paper.bottom_extra), 아래 여백 오른쪽 서명.
+    기본값(100%, 추가 여백 0, 서명 없음)이면 그대로"""
     lay = S["layout"]
     scale, sign = lay["scale"] / 100.0, lay["sign"] and lay["sign_text"].strip()
-    if scale == 1.0 and not sign:
-        return paths, gcode, info
     cfg = db.CFG
-    pw, ph = cfg["paper"]["width"], cfg["paper"]["height"]
+    extra = float(cfg["paper"].get("bottom_extra", 0) or 0)
+    if scale == 1.0 and not sign and extra <= 0:
+        return paths, gcode, info
+    pw, ph, mg = cfg["paper"]["width"], cfg["paper"]["height"], cfg["paper"]["margin"]
     out = []
     if paths:
         pts = np.vstack(paths)
         cx, cy = (pts[:, 0].min() + pts[:, 0].max()) / 2, (pts[:, 1].min() + pts[:, 1].max()) / 2
         out = [np.column_stack([cx + (p[:, 0] - cx) * scale, cy + (p[:, 1] - cy) * scale]) for p in paths]
+    if out and extra > 0:
+        # 12-13 종이 아래를 클립·못으로 고정 → 그림 맨 아래를 (여백 + extra) 위로 올린다.
+        # 올려서 위 여백을 넘으면 위쪽 가운데를 기준으로 줄여 넣는다(비율 그대로)
+        pts = np.vstack(out)
+        lo, top = mg + extra, ph - mg
+        y0, y1 = pts[:, 1].min(), pts[:, 1].max()
+        if y0 < lo:                               # 아래 끝을 lo 에 맞추고, 위 끝이 top 을 넘으면 그만큼만 줄인다
+            k = min(1.0, (top - lo) / max(y1 - y0, 1e-6))
+            cx = (pts[:, 0].min() + pts[:, 0].max()) / 2
+            out = [np.column_stack([cx + (p[:, 0] - cx) * k, lo + (p[:, 1] - y0) * k]) for p in out]
     if sign:
-        out += db.text_paths(sign, height_mm=5.0, right_mm=pw - cfg["paper"]["margin"], base_mm=cfg["paper"]["margin"] * 0.45)
+        out += db.text_paths(sign, height_mm=5.0, right_mm=pw - mg, base_mm=extra + mg * 0.45)
     gcode = db.make_gcode(out, cfg)
     info = {**info, "lines": len(out), "length_m": db.path_length(out) / 1000,
             "seconds": db.estimate_seconds(gcode, cfg)}

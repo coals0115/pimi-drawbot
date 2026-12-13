@@ -42,6 +42,7 @@ DEFAULTS = {
         "width": 210,             # 종이 크기 mm (A4 세로)
         "height": 297,
         "margin": 15,             # 여백 mm
+        "bottom_extra": 0,        # 아래쪽에만 더 비울 mm. 종이 아래를 클립·못으로 고정해 펜이 부딪힐 때 (12-13: 20)
     },
     "homing": {                   # 리밋 스위치로 원점 찾기 ($H). setup_grbl.py 6번이 켠다
         "enabled": False,         # True 면 켤 때마다 $H 로 같은 자리를 찾는다 (GRBL 은 $H 전까지 잠김)
